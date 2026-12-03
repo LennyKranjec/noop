@@ -12,7 +12,7 @@ extension AppModel {
         guard !items.isEmpty else { return }
         for item in items {
             if item.ml > 0 {
-                await repo.logHydration(amountMl: item.ml, day: item.day)
+                await repo.logHydration(amountMl: item.ml, day: item.day, at: item.at)
             } else {
                 await repo.removeHydration(amountMl: -item.ml, day: item.day)
             }

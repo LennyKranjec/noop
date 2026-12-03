@@ -1,4 +1,5 @@
 import SwiftUI
+import Combine
 import StrandAnalytics
 import StrandDesign
 
@@ -39,11 +40,17 @@ struct HydrationTileView: View {
     /// The optimistic overlay — see the note at the top. Reset whenever a store read lands.
     @State private var shownML: Double = 0
     @State private var goalML: Int = 0
+    /// Today's drinks, each with its time: what the plan's window figure is summed from.
+    @State private var entries: [HydrationEntry] = []
+    /// The window of the drinking plan it is now. Written only when it changes.
+    @State private var slotIndex = WaterPlan.index(at: Date())
+    private let slotClock = Timer.publish(every: 30, on: .main, in: .common).autoconnect()
 
-    private var fraction: Double {
-        guard goalML > 0 else { return 0 }
-        return min(max(shownML / Double(goalML), 0), 1)
+    private var slot: WaterSlot { WaterPlan.slots[slotIndex] }
+    private var slotML: Int {
+        WaterPlan.totals(entries.map { (at: $0.loggedAt, ml: $0.amountMl) })[slotIndex]
     }
+    private var fraction: Double { WaterPlan.fraction(slotML, of: slot) }
 
     var body: some View {
         // NOT A BUTTON WRAPPING THE WHOLE TILE. It was, and the two glass buttons sat inside that
@@ -68,13 +75,22 @@ struct HydrationTileView: View {
                 .onTapGesture { onOpen() }
 
             VStack(spacing: 0) {
-                HStack(spacing: 0) {
-                    Spacer(minLength: 0)
-                    Text("\(formatML(shownML)) / \(formatML(Double(goalML)))")
+                // THE WINDOW FIRST: its times, then what was drunk of it. The day's total is the small print.
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(verbatim: slot.label)
+                        .font(StrandFont.subhead)
+                        .foregroundStyle(StrandPalette.textPrimary)
+                    Text(verbatim: WaterPlan.progress(slotML, of: slot))
                         .font(StrandFont.bodyNumber)
+                        .foregroundStyle(StrandPalette.textPrimary)
+                    Text(verbatim: "Heute \(WaterPlan.litres(Int(shownML), unit: false)) / \(WaterPlan.litres(goalML))")
+                        .font(StrandFont.footnote)
                         .foregroundStyle(StrandPalette.textSecondary)
-                        .allowsHitTesting(false)
                 }
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .allowsHitTesting(false)
                 Spacer(minLength: 0)
                 // The buttons take the place the reference tile gives its caption.
                 HStack(spacing: 12) {
@@ -89,13 +105,18 @@ struct HydrationTileView: View {
         // V2 faux glass (fill + luminous hairline + top glow). No material, no shadow.
         .background(NoopPanelSurface(tint: StrandPalette.metricCyan, cornerRadius: NoopMetrics.cardRadius))
         .clipShape(RoundedRectangle(cornerRadius: NoopMetrics.cardRadius, style: .continuous))
-        .task(id: "\(repo.refreshSeq)-\(repo.hydrationSeq)-\(refreshKey)") { await load() }
+        .task(id: "\(repo.refreshSeq)-\(repo.hydrationSeq)-\(refreshKey)-\(slotIndex)") { await load() }
+        .onReceive(slotClock) { now in
+            let index = WaterPlan.index(at: now)
+            if index != slotIndex { slotIndex = index }
+        }
     }
 
     private func load() async {
         goalML = repo.hydrationGoalML(profileSex: profile.sex)
         storedML = await repo.hydrationTotal(day: Repository.localDayKey(Date()))
         shownML = storedML
+        entries = repo.hydrationEntries()
     }
 
     private func change(_ deltaML: Int) {
@@ -109,6 +130,8 @@ struct HydrationTileView: View {
         if wouldChange { SystemHaptics.play(deltaML > 0 ? .confirm : .select) }
         guard wouldChange else { return }
         shownML = max(shownML + Double(deltaML), 0)
+        entries = deltaML > 0 ? HydrationEntries.adding(entries, amountMl: deltaML)
+                              : HydrationEntries.removing(entries, amountMl: -deltaML)
         Task {
             if deltaML > 0 {
                 // Logging a glass IS the opt-in — see the note at the top.
@@ -123,13 +146,6 @@ struct HydrationTileView: View {
         }
     }
 
-    /// ml as the tile shows it: litres past a litre, plain millilitres below.
-    ///
-    /// TWO decimals. A glass is 250 ml, so at one decimal every second glass moves the figure by 0.2 or
-    /// by 0.3 and two different day totals print the same number — the tile looked stuck after a tap.
-    private func formatML(_ ml: Double) -> String {
-        ml >= 1000 ? String(format: "%.2f L", ml / 1000) : "\(Int(ml)) ml"
-    }
 }
 
 private struct WaterButton: View {

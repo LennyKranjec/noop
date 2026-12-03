@@ -45,6 +45,26 @@ final class WidgetSnapshotTests: XCTestCase {
         )
     }
 
+    /// SideStore after 0.7.0-alpha writes no `ALTAppGroups`: the group comes from the bundle's own profile.
+    func testTheGroupIsReadFromTheProvisioningProfileWhenNoListIsWritten() {
+        let configured = "group.com.noopapp.noop.staging"
+        let granted = configured + ".TEAM123456"
+        var profile = Data([0x30, 0x82, 0x00, 0xFF])
+        profile.append(Data("""
+        <?xml version="1.0" encoding="UTF-8"?>
+        <plist version="1.0"><dict><key>Entitlements</key><dict>
+        <key>com.apple.security.application-groups</key><array><string>\(granted)</string></array>
+        </dict></dict></plist>
+        """.utf8))
+        profile.append(Data([0xA0, 0x82, 0xFE]))
+        let groups = WidgetSnapshot.provisionedGroups(profile: profile)
+        XCTAssertEqual(groups, [granted])
+        XCTAssertEqual(WidgetSnapshot.resolveSuiteName(infoDictionary: ["AppGroupIdentifier": configured],
+                                                       provisionedGroups: groups), granted)
+        XCTAssertEqual(WidgetSnapshot.provisionedGroups(profile: nil), [])
+        XCTAssertEqual(WidgetSnapshot.provisionedGroups(profile: Data("not a profile".utf8)), [])
+    }
+
     func testRuntimeUnavailableSnapshotContainsNoDemoValues() {
         let snapshot = WidgetSnapshot.unavailable
 

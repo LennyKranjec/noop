@@ -22,10 +22,9 @@ import WhoopStore
 // A MISSING METRIC STAYS MISSING. Every read returns nil rather than a stand-in, because the engine
 // redistributes weight around absent components and a zero would be scored as a bad reading.
 //
-// EPOCH 4 (HEALTH_V2 H6 + the owner's 2026-09-29 decisions; see `LevelEngine`'s header): night HRV no
-// longer feeds the sleep part (it is read only for the missing-input list), sleep duration against need
-// joins it, regularity is `SleepRegularity.wakeSdMin` over 14 nights, and meditation is a count of MISSED
-// meditation-era days (`meditationMissedDays`) that only ever deducts.
+// EPOCH 6 (see `LevelEngine`'s header): night HRV does not feed the sleep part (it is read only for the
+// missing-input list), sleep length does, regularity is the night-to-night drift, training load is
+// kilograms lifted, cardio is minutes × zone, and meditation is a count of MISSED meditation-era days (`meditationMissedDays`) that only deducts.
 
 /// One day's level, for the timeline.
 ///
@@ -52,10 +51,11 @@ struct LevelSeries {
     var daytimeRmssd: [String: Double] = [:]
     /// The estimated-1RM strength index by day, oldest first.
     var strengthIndex: [(day: String, value: Double)] = []
-    /// The sleep need every night's duration is measured against, in hours. Nil reads the need the last
-    /// analysis pass scored Rest with (`AnalyticsEngine.Rest.engineNeedHours`). ONE need for the whole
-    /// history, so a January night and last night are measured against the same yardstick.
+    /// The length every night is measured against, in hours. Nil reads `LevelEngine.referenceSleepHours`. ONE
+    /// figure for the whole history, so a January night and last night use the same yardstick.
     var sleepNeedHours: Double? = nil
+    /// Cardio by day: minutes × heart-rate zone, over the sessions entered, recorded or imported as cardio.
+    var cardioByDay: [String: Double] = [:]
 }
 
 enum LevelWiring {
@@ -114,9 +114,8 @@ enum LevelWiring {
         }
     }
 
-    /// Wake-time regularity on `key`: the circular SD of the wake times of the 14 nights ending on it
-    /// (`SleepRegularity.wakeSdMin`, the one canonical regularity), nil with fewer than 7. Already a
-    /// window, so it is NOT averaged again.
+    /// How far the night ending on `key` moved against the one before it: the mean of the bedtime and the
+    /// wake-time distance, in minutes. Nil without both nights. Averaged over 7 nights by the caller.
     static func regularity(_ key: String, _ series: LevelSeries, _ calendar: Calendar) -> Double? {
         guard let tonight = series.sleepTimings[key], let prev = shift(key, -1, calendar),
               let lastNight = series.sleepTimings[prev] else { return nil }
@@ -124,10 +123,10 @@ enum LevelWiring {
                 + Streaks.clockDistance(tonight.wakeMinute, lastNight.wakeMinute)) / 2
     }
 
-    /// The need nights are measured against (see `LevelSeries.sleepNeedHours`), or nil before any.
+    /// The length nights are measured against (see `LevelSeries.sleepNeedHours`).
     static func sleepNeedHours(_ series: LevelSeries) -> Double? {
-        guard let need = series.sleepNeedHours ?? AnalyticsEngine.Rest.engineNeedHours(), need.isFinite, need > 0
-        else { return nil }
+        let need = series.sleepNeedHours ?? LevelEngine.referenceSleepHours
+        guard need.isFinite, need > 0 else { return nil }
         return need
     }
 
@@ -142,6 +141,16 @@ enum LevelWiring {
     /// Chronic training load on `key`: Σ load × (1 − e^(−1/τ)) × e^(−days ago / τ). Nil when nothing was
     /// lifted inside the 180-day window ending on the day — which is the same span the sum reads.
     static func chronicLoad(_ key: String, _ series: LevelSeries, _ calendar: Calendar) -> Double? {
+        chronic(series.muscleByDay, key, calendar)
+    }
+
+    /// Chronic cardio load on `key`: the same 42-day weighting over cardio minutes × zone.
+    static func cardioLoad(_ key: String, _ series: LevelSeries, _ calendar: Calendar) -> Double? {
+        chronic(series.cardioByDay, key, calendar)
+    }
+
+    /// The weighting itself, over any per-day load.
+    private static func chronic(_ byDay: [String: Double], _ key: String, _ calendar: Calendar) -> Double? {
         let tau = LevelEngine.chronicLoadDays
         let gain = 1 - exp(-1 / tau)
         // WALKED OVER THE TRAINING DAYS, not over the window. The sum is the same — every day in the
@@ -156,9 +165,9 @@ enum LevelWiring {
         // whose entire lifting history sat outside the window got a chronic load of exactly 0.0 rather
         // than no reading, and 0 is a SCORED value: it went in as the worst training load the baseline
         // has ever seen. `strength()` below already scopes its guard to its own window; this now matches.
-        guard series.muscleByDay.keys.contains(where: { $0 <= key && $0 >= floorKey }) else { return nil }
+        guard byDay.keys.contains(where: { $0 <= key && $0 >= floorKey }) else { return nil }
         var total = 0.0
-        for (day, load) in series.muscleByDay where day <= key && day >= floorKey {
+        for (day, load) in byDay where day <= key && day >= floorKey {
             guard let d = date(from: day, calendar: calendar),
                   let k = calendar.dateComponents([.day], from: d, to: base).day, k >= 0 else { continue }
             total += load * gain * exp(-Double(k) / tau)
@@ -166,10 +175,57 @@ enum LevelWiring {
         return total
     }
 
-    /// The newest strength index on or before `key`, while it is still inside its twelve-week window.
+    /// Whether a sport counts as cardio. Walking does not (steps already cover it) and neither does lifting.
+    static func isCardioSport(_ sport: String) -> Bool {
+        let s = sport.lowercased()
+        guard !s.contains("walk"), !s.contains("motor"), !SessionIntensity.isStrengthSport(s) else { return false }
+        let needles = ["cycl", "bike", "biking", "spin", "running", "treadmill run", "rowing", "row machine", "ellipt",
+                       "stair", "swim", "hik", "hiit", "skiing", "skating", "jump rope", "cardio"]
+        return s == "run" || needles.contains { s.contains($0) }
+    }
+
+    /// One session's average zone, 1–5: the stored time-in-zone split, else the zone its average heart rate falls
+    /// in (Edwards bands of HRmax), else 1 — the time counts and no effort is made up.
+    static func cardioZone(percents: [Double]?, avgHr: Int?, hrMax: Double?) -> Double {
+        if let percents {
+            return percents.enumerated().reduce(0) { $0 + $1.element / 100 * Double($1.offset + 1) }
+        }
+        guard let avgHr, let hrMax, hrMax > 0 else { return 1 }
+        switch Double(avgHr) / hrMax {
+        case 0.9...: return 5
+        case 0.8..<0.9: return 4
+        case 0.7..<0.8: return 3
+        case 0.6..<0.7: return 2
+        default: return 1
+        }
+    }
+
+    /// Cardio minutes × zone by local day.
+    static func cardioByDay(_ rows: [WorkoutRow], hrMax: Double?) -> [String: Double] {
+        var out: [String: Double] = [:]
+        for w in rows where isCardioSport(w.sport) {
+            let minutes = (w.durationS ?? Double(w.endTs - w.startTs)) / 60
+            guard minutes.isFinite, minutes > 0 else { continue }
+            let zone = cardioZone(percents: WorkoutZones.percents(w.zonesJSON), avgHr: w.avgHr, hrMax: hrMax)
+            out[Repository.localDayKey(Date(timeIntervalSince1970: TimeInterval(w.startTs))), default: 0] += minutes * zone
+        }
+        return out
+    }
+
+    /// The newest day on or before `key` with any lifting in it, or nil.
+    static func lastLiftingDay(_ key: String, _ series: LevelSeries) -> String? {
+        series.muscleByDay.keys.lazy.filter { $0 <= key }.max()
+    }
+
+    /// The newest strength index on or before `key`, while the last LIFT is inside its twelve-week window.
+    ///
+    /// COUNTED FROM THE LAST SESSION, not from the last index row. The import writes an index row for every day
+    /// up to the import, and each row already looks back twelve weeks, so counting another twelve from the last
+    /// row kept a strength score alive for up to five and a half months after the last lift.
     static func strength(_ key: String, _ series: LevelSeries, _ calendar: Calendar) -> Double? {
         guard let last = series.strengthIndex.last(where: { $0.day <= key }),
-              let floor = shift(key, -StrengthIndex.windowDays, calendar), last.day > floor
+              let floor = shift(key, -StrengthIndex.windowDays, calendar), last.day > floor,
+              (lastLiftingDay(key, series) ?? last.day) > floor
         else { return nil }
         return last.value
     }
@@ -227,12 +283,16 @@ enum LevelWiring {
             restorativeMin: rolling(window: window) { byDay[$0].flatMap(restorative) },
             sleepHrv: rolling(window: window) { byDay[$0]?.avgHrv },
             regularityMin: rolling(window: window) { regularity($0, series, calendar) },
+            sleepDurationRatio: rolling(window: window) {
+                byDay[$0].flatMap { durationRatio($0, needHours: sleepNeedHours(series)) }
+            },
             hrv: rolling(window: window) { byDay[$0]?.avgHrv },
             rhr: rolling(window: window) { byDay[$0]?.restingHr.map(Double.init) },
             vo2max: series.vo2max.last { $0.day <= asOf }?.value,
             respRate: rolling(window: window) { byDay[$0]?.respRateBpm },
             strengthIndex: strength(asOf, series, calendar),
             chronicLoad: chronicLoad(asOf, series, calendar),
+            cardioLoad: cardioLoad(asOf, series, calendar),
             daytimeRmssd: rolling(window: window) { series.daytimeRmssd[$0] },
             meditationMissedDays: meditationMissedDays(asOf, series, byDay, calendar),
             steps: rolling(window: window) { byDay[$0]?.steps.map(Double.init) }.map { Int($0.rounded()) }
@@ -251,12 +311,16 @@ enum LevelWiring {
         return [
             .restorativeMin: each { k in rolling(k, calendar) { byDay[$0].flatMap(restorative) } },
             .sleepRegularityMin: each { k in rolling(k, calendar) { regularity($0, series, calendar) } },
+            .sleepDurationRatio: each { k in
+                rolling(k, calendar) { byDay[$0].flatMap { durationRatio($0, needHours: sleepNeedHours(series)) } }
+            },
             .hrv: each { k in rolling(k, calendar) { byDay[$0]?.avgHrv } },
             .rhr: each { k in rolling(k, calendar) { byDay[$0]?.restingHr.map(Double.init) } },
             .vo2max: series.vo2max.map(\.value),
             .respRate: each { k in rolling(k, calendar) { byDay[$0]?.respRateBpm } },
             .strengthIndex: series.strengthIndex.map(\.value),
             .chronicLoad: each { chronicLoad($0, series, calendar) },
+            .cardioLoad: each { cardioLoad($0, series, calendar) },
             .daytimeRmssd: each { k in rolling(k, calendar) { series.daytimeRmssd[$0] } },
         ]
     }
@@ -294,6 +358,7 @@ enum LevelWiring {
         // The window of the last COMPLETE day: this morning's meditation has not happened yet.
         inputs.meditationMissedDays = previous.meditationMissedDays
         inputs.chronicLoad = previous.chronicLoad
+        inputs.cardioLoad = previous.cardioLoad
         inputs.strengthIndex = previous.strengthIndex
         return inputs
     }

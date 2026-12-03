@@ -71,6 +71,8 @@ public struct WidgetSnapshot: Codable, Equatable {
     public var waterDay: String?
     public var waterMl: Int?
     public var waterGoalMl: Int?
+    /// What was drunk in each window of the drinking plan, in ml, in the plan's order (`waterDay`'s day).
+    public var waterWindowMl: [Int]?
 
     // THE LEVEL WIDGET. Optional for the same reason as every field above.
     /// The level of the day the app is SHOWING, rounded exactly as the radar rounds it, and the day that
@@ -157,7 +159,8 @@ public struct WidgetSnapshot: Codable, Equatable {
     /// key is somehow absent (each process reads its OWN bundle, so the app and the widget extension
     /// each carry the key in their generated Info.plist).
     public static let suiteName: String = {
-        resolveSuiteName(infoDictionary: Bundle.main.infoDictionary ?? [:])
+        resolveSuiteName(infoDictionary: Bundle.main.infoDictionary ?? [:],
+                         provisionedGroups: provisionedGroups(profile: embeddedProfile()))
     }()
     public static let storageKey = "noop.widget.snapshot"
 
@@ -169,27 +172,52 @@ public struct WidgetSnapshot: Codable, Equatable {
     /// Reading only the build-time `AppGroupIdentifier` therefore points at an unprovisioned container
     /// in a sideloaded build, even though the host app and widget extension were both signed correctly.
     ///
-    /// Normal Xcode builds don't carry `ALTAppGroups`, so they keep using `AppGroupIdentifier`.
-    static func resolveSuiteName(infoDictionary: [String: Any]) -> String {
+    /// NEWER SIDESTORE BUILDS NO LONGER WRITE `ALTAppGroups` (they read their own groups from the signature).
+    /// So the groups in the bundle's own provisioning profile are read too: that file is what the signature
+    /// grants, whichever sideloader wrote it. Bundles without either keep using `AppGroupIdentifier`.
+    static func resolveSuiteName(infoDictionary: [String: Any], provisionedGroups: [String] = []) -> String {
         let configured = (infoDictionary["AppGroupIdentifier"] as? String)?
             .trimmingCharacters(in: .whitespacesAndNewlines)
-        let altGroups = (infoDictionary["ALTAppGroups"] as? [String])?
-            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .filter { $0.hasPrefix("group.") && !$0.isEmpty } ?? []
-
-        if let configured, !configured.isEmpty,
-           let provisioned = altGroups.first(where: {
-               $0 == configured || $0.hasPrefix(configured + ".")
-           }) {
-            return provisioned
-        }
-        if altGroups.count == 1, let provisioned = altGroups.first {
-            return provisioned
+        // The profile first: it is what the signature grants. `ALTAppGroups` is a note about it.
+        let listed = infoDictionary["ALTAppGroups"] as? [String] ?? []
+        for source in [provisionedGroups, listed] {
+            let groups = source
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { $0.hasPrefix("group.") }
+            if let configured, !configured.isEmpty,
+               let provisioned = groups.first(where: {
+                   $0 == configured || $0.hasPrefix(configured + ".")
+               }) {
+                return provisioned
+            }
+            if groups.count == 1, let provisioned = groups.first {
+                return provisioned
+            }
         }
         if let configured, !configured.isEmpty {
             return configured
         }
         return "group.com.noopapp.noop"
+    }
+
+    /// The provisioning profile inside this process's own bundle (the app and the widget each carry one), or
+    /// nil when there is none — the simulator, the Mac app.
+    private static func embeddedProfile() -> Data? {
+        guard let url = Bundle.main.url(forResource: "embedded", withExtension: "mobileprovision") else { return nil }
+        return try? Data(contentsOf: url)
+    }
+
+    /// The App Groups a provisioning profile grants. The profile is a signed envelope around a plain XML
+    /// property list, so the list is cut out by its own start and end marks. Empty when it cannot be read.
+    static func provisionedGroups(profile: Data?) -> [String] {
+        guard let profile,
+              let start = profile.range(of: Data("<?xml".utf8)),
+              let end = profile.range(of: Data("</plist>".utf8), in: start.lowerBound..<profile.endIndex),
+              let plist = try? PropertyListSerialization.propertyList(
+                from: profile.subdata(in: start.lowerBound..<end.upperBound), format: nil) as? [String: Any],
+              let entitlements = plist["Entitlements"] as? [String: Any]
+        else { return [] }
+        return entitlements["com.apple.security.application-groups"] as? [String] ?? []
     }
 
     /// Debug-only canary: trips on the first run after a misprovisioning so the silent no-op gets
@@ -384,6 +412,7 @@ public struct WidgetSnapshot: Codable, Equatable {
             || previous.waterDay != next.waterDay
             || previous.waterMl != next.waterMl
             || previous.waterGoalMl != next.waterGoalMl
+            || previous.waterWindowMl != next.waterWindowMl
             || previous.levelValue != next.levelValue
             || previous.levelDay != next.levelDay
             || previous.levelCoverage != next.levelCoverage

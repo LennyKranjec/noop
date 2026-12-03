@@ -1,6 +1,7 @@
 import Foundation
 import WhoopStore
 import StrandAnalytics
+import StrandDesign
 
 // MARK: - Hydration tracker (MVP) — opt-in, local-only water logging
 //
@@ -110,6 +111,23 @@ enum HydrationEntries {
         return entries.map { $0.id == id ? HydrationEntry(id: $0.id, amountMl: amountMl, loggedAt: $0.loggedAt) : $0 }
     }
 
+    /// Take `amountMl` back, newest drink first. A drink only partly taken back stays, lighter: dropping it
+    /// whole would remove more than the wearer asked to remove.
+    static func removing(_ entries: [HydrationEntry], amountMl: Int) -> [HydrationEntry] {
+        var out = entries
+        var remaining = amountMl
+        while remaining > 0, let last = out.last {
+            if last.amountMl <= remaining {
+                remaining -= last.amountMl
+                out.removeLast()
+            } else {
+                out[out.count - 1].amountMl -= remaining
+                remaining = 0
+            }
+        }
+        return out
+    }
+
     /// The day total (ml) = sum of the entry amounts, each clamped ≥ 0. Always non-negative.
     static func total(_ entries: [HydrationEntry]) -> Double {
         entries.reduce(0) { $0 + Double(max(0, $1.amountMl)) }
@@ -212,8 +230,11 @@ extension Repository {
     /// and upserts total + amount, so repeated taps accumulate. A non-positive amount is a no-op. Returns
     /// the new day total (ml). Additive by design — each tap is a quick-add, like the WHOOP buttons.
     /// Mirrors Android `HydrationStore.log`.
+    ///
+    /// `at` is when it was DRUNK: the drinking plan counts each drink in the window it belongs to, and a glass
+    /// tapped on the widget can reach the log much later than the tap.
     @discardableResult
-    func logHydration(amountMl: Int, day: String? = nil) async -> Double {
+    func logHydration(amountMl: Int, day: String? = nil, at: Date = Date()) async -> Double {
         let dayKey = day ?? Repository.localDayKey(Date())
         guard amountMl > 0, let store = await storeHandle() else { return await hydrationTotal(day: dayKey) }
         // MANUAL total, never the combined one (#949) — see `hydrationManualTotal`.
@@ -223,7 +244,7 @@ extension Repository {
             [MetricPoint(day: dayKey, key: HydrationStore.key, value: next)],
             deviceId: HydrationStore.sourceId)
         // #798 - also record the per-entry row so the detail can show, edit and delete this exact drink.
-        let entries = HydrationEntries.adding(Self.hydrationEntries(day: dayKey), amountMl: amountMl)
+        let entries = HydrationEntries.adding(Self.hydrationEntries(day: dayKey), amountMl: amountMl, at: at)
         Self.writeHydrationEntries(entries, day: dayKey)
         // #989: hydration writes never bump refreshSeq, so tell the Today card directly.
         noteHydrationChanged()
@@ -275,22 +296,7 @@ extension Repository {
     func removeHydration(amountMl: Int, day: String? = nil) async -> Double {
         let dayKey = day ?? Repository.localDayKey(Date())
         guard amountMl > 0 else { return await hydrationTotal(day: dayKey) }
-        var entries = Self.hydrationEntries(day: dayKey)
-        var remaining = Double(amountMl)
-        while remaining > 0, let last = entries.last {
-            if Double(last.amountMl) <= remaining {
-                remaining -= Double(last.amountMl)
-                entries.removeLast()
-            } else {
-                // A partial glass: the entry stays, lighter. Dropping it whole would remove more than
-                // the wearer asked to remove.
-                entries[entries.count - 1] = HydrationEntry(
-                    id: last.id,
-                    amountMl: last.amountMl - Int(remaining.rounded()),
-                    loggedAt: last.loggedAt)
-                remaining = 0
-            }
-        }
+        let entries = HydrationEntries.removing(Self.hydrationEntries(day: dayKey), amountMl: amountMl)
         Self.writeHydrationEntries(entries, day: dayKey)
         return await rebankHydrationTotal(entries: entries, day: dayKey)
     }
@@ -356,9 +362,9 @@ extension Repository {
         }
     }
 
-    /// Today's hydration goal (ml) from the profile sex + today's Effort score. Pure math in
-    /// `HydrationGoal`; this just feeds it the live inputs (today's `strain` is NOOP's 0–100 Effort).
+    /// Today's hydration goal (ml): the wearer's own drinking plan (`WaterPlan`), so the day figure and the
+    /// windows add up. Quests keep scaling from `HydrationGoal` — a difficulty must not multiply a full plan.
     func hydrationGoalML(profileSex: String) -> Int {
-        HydrationGoal.dailyGoalML(sex: profileSex, effort: today?.strain)
+        WaterPlan.dayTargetMl
     }
 }

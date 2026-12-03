@@ -12,13 +12,10 @@ import StrandDesign
 // this is a thing you glance at and dismiss, not a place you go. A full-screen presentation made it a
 // sixth tab that happened to have a close button.
 //
-// THE LINE IS RE-COMPUTED, NOT STORED. Each day is the formula run over the data as it stood that day,
-// against the ONE frozen scale. A cached level would have been measured against whatever scale existed
-// on the day it was written, and the curve would then show the yardstick moving as though the body had.
+// THE LINE IS STORED, NOT RE-COMPUTED. Each day is read from `LevelLedger`, written once; a recipe change
+// re-scores the whole history in one go, so every point on the curve uses the same formula.
 //
-// THE Y-AXIS IS PINNED TO 0–100, which is the level's real domain, and LABELLED. Auto-scaling would
-// redraw a steady month as a mountain range; a fixed scale with no rules leaves the reader unable to
-// say whether the line is sitting at 40 or at 80. The gridlines are what turn the one into the other.
+// THE Y-AXIS IS LABELLED and follows the level's range, which has no ceiling (see the end of this header).
 //
 // THE CHART ANSWERS A TOUCH. Dragging along it names the day and the figure under your finger — a line
 // with three date labels can say the shape of a month and cannot say what happened on the ninth.

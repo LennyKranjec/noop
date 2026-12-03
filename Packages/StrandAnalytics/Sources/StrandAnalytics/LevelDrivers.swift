@@ -13,13 +13,13 @@ import Foundation
 
 /// The named metric behind a part's score, as the header's lever labels it.
 ///
-/// `sleepHrv` and `meditation` are no longer produced (epoch 4: HRV is counted once, in heart; meditation
+/// `sleepHrv` and `meditation` are no longer produced (epoch 6: HRV is counted once, in heart; meditation
 /// only deducts). They stay so a stored driver still decodes.
 public enum LevelDriver: String, CaseIterable, Sendable, Codable {
     case restorativeSleep
     case sleepHrv
     case sleepRegularity
-    /// Sleep duration against need (epoch 4).
+    /// Sleep length.
     case sleepDuration
     case hrv
     case rhr
@@ -27,6 +27,8 @@ public enum LevelDriver: String, CaseIterable, Sendable, Codable {
     case respRate
     case strength
     case trainingLoad
+    /// Cardio minutes × heart-rate zone.
+    case cardio
     case daytimeCalm
     case meditation
 
@@ -34,7 +36,7 @@ public enum LevelDriver: String, CaseIterable, Sendable, Codable {
         switch self {
         case .restorativeSleep, .sleepHrv, .sleepRegularity, .sleepDuration: return .sleep
         case .hrv, .rhr: return .heart
-        case .vo2max, .respRate: return .lungs
+        case .vo2max, .respRate, .cardio: return .lungs
         case .strength, .trainingLoad: return .muscle
         case .daytimeCalm, .meditation: return .focus
         }

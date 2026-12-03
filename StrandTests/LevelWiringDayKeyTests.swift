@@ -1,5 +1,6 @@
 import XCTest
 import StrandAnalytics
+import WhoopStore
 @testable import Strand
 
 /// The level's day arithmetic, which every part of the formula walks hundreds of times.
@@ -78,5 +79,29 @@ final class LevelWiringDayKeyTests: XCTestCase {
         let inside = LevelWiring.chronicLoad("2026-06-01", series, calendar)
         XCTAssertNotNil(inside)
         XCTAssertGreaterThan(inside ?? 0, 0)
+    }
+
+    /// Regression: the index has a row for every day up to the import, so a twelve-week window counted from its
+    /// last row kept the score alive long after the last lift.
+    func testStrengthEndsTwelveWeeksAfterTheLastLiftNotAfterTheLastIndexRow() {
+        let series = LevelSeries(vo2max: [], muscleByDay: ["2026-06-01": 4_000], meditation: [:],
+                                 strengthIndex: [(day: "2026-06-01", value: 1.1), (day: "2026-07-20", value: 1.1)])
+        XCTAssertEqual(LevelWiring.strength("2026-08-23", series, calendar), 1.1)
+        XCTAssertNil(LevelWiring.strength("2026-08-24", series, calendar))
+    }
+
+    func testCardioIsMinutesTimesZoneAndLeavesOutWalkingAndLifting() {
+        func row(_ offset: Int, _ sport: String, avgHr: Int? = nil, zones: String? = nil) -> WorkoutRow {
+            WorkoutRow(startTs: 1_789_550_000 + offset, endTs: 1_789_550_000 + offset + 3_600, sport: sport,
+                       source: "manual", durationS: 3_600, energyKcal: nil, avgHr: avgHr, maxHr: nil, strain: nil,
+                       distanceM: nil, zonesJSON: zones, notes: nil, steps: nil)
+        }
+        let byDay = LevelWiring.cardioByDay([
+            row(0, "Cycling", zones: #"{"z2":50,"z4":50}"#),   // 60 min × 3
+            row(1, "Treadmill run", avgHr: 150),                  // 150 / 200 is zone 3: 60 × 3
+            row(2, "Rowing"),                                     // no heart rate: 60 × 1
+            row(3, "Walking", avgHr: 190), row(4, "Treadmill walk"), row(5, "Weightlifting", avgHr: 190),
+        ], hrMax: 200)
+        XCTAssertEqual(byDay.values.reduce(0, +), 420, accuracy: 1e-9)
     }
 }

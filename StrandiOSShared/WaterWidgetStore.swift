@@ -2,6 +2,7 @@
 import Foundation
 import AppIntents
 import WidgetKit
+import StrandDesign
 
 // WaterWidgetStore.swift — the water widget's + and −, without opening the app.
 //
@@ -72,6 +73,16 @@ public enum WaterWidgetStore {
         let today = WidgetSnapshot.dayKey(now)
         let published = snapshot?.waterDay == today ? (snapshot?.waterMl ?? 0) : 0
         return max(0, published + pendingMl(day: today))
+    }
+
+    /// What the widget shows for plan window `index` today: the published figure plus the taps still pending
+    /// that were made inside it, never below 0.
+    public static func shownWindowMl(_ index: Int, snapshot: WidgetSnapshot?, now: Date = Date()) -> Int {
+        let today = WidgetSnapshot.dayKey(now)
+        let windows = snapshot?.waterDay == today ? (snapshot?.waterWindowMl ?? []) : []
+        let published = windows.indices.contains(index) ? windows[index] : 0
+        let waiting = WaterPlan.totals(pending().filter { $0.day == today }.map { (at: $0.at, ml: $0.ml) })
+        return max(0, published + (waiting.indices.contains(index) ? waiting[index] : 0))
     }
 }
 

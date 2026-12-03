@@ -8,8 +8,8 @@ import StrandAnalytics
 //
 // Pieces, top to bottom (the header row and the trio / strip / mission live in LiquidTodayView,
 // TodayTrioHeroView and StateTileViews):
-//   • `HomeLevelOrbRow`       — LEVEL block · the life orb (tap → `OrbExplainerSheet`, what shapes it)
-//                               · today's small quest ring (its own bottom-trailing column, never on the orb).
+//   • `HomeLevelOrbRow`       — LEVEL block with today's small quest ring under it · the large pentagon of the
+//                               five parts (tap → the Level timeline).
 //   • `HomeContextPillRow`    — "☼ Today · date | temperature | humidity".
 //   • `HomeWindowAdvicePill`  — the window-advice pill, ONLY while there is a window instruction.
 //   • `HomeVitalsStrip`       — the glass strip of three compact metrics.
@@ -19,33 +19,14 @@ import StrandAnalytics
 // reading (`BedroomClimate.$latest`, de-duplicated).
 // Nothing here observes AppModel, LiveState or Repository — the slow per-day figures come in as values.
 //
-// COST (§2.1 rule 8): idle Today runs NO frame clock. The orb moves in an 8 s burst after appear and
-// after each value change — one animated time value driving transforms only (no TimelineView, no canvas
-// redraw; see TelosOrb) — then rests. It is `.equatable()`, so the row's other state never re-renders it. Paused offscreen / under a sheet (its own
-// explainer included) / Reduce Motion / Low Power, and absent entirely for the neutral orb. Everything
-// else is static shapes; rings animate only when their value changes. The window advice is re-checked
+// COST (§2.1 rule 8): idle Today runs NO frame clock. The pentagon opens once per new level (0.9 s), then rests.
+// Everything else is static shapes; rings animate only when their value changes. The window advice is re-checked
 // once a minute (a Combine timer in `HomeWindowAdviceTicker`, not a frame clock). No material, no blur,
 // no glow, no shadow (decision 19: clinical, not a toy).
 
-// MARK: - The orb's per-day feed
-
-/// The slow, per-day figures the orb reads besides the Level. Built by Today from values it already holds.
-/// Every field optional: a missing one rests that channel at its calm neutral (`TelosOrbAppearance`).
-struct HomeOrbFeed: Equatable {
-    /// Daily stress, 0–3.
-    var stress: Double?
-    /// Resting heart rate (a slow signal — never the 1 Hz stream).
-    var restingHeartRate: Double?
-    /// Today's Charge, only when it was MEASURED today (never a carried figure).
-    var chargeToday: Double?
-    /// Today's Effort ÷ today's target, unbounded.
-    var effortRatio: Double?
-}
-
-// MARK: - Level · orb · progress ring
+// MARK: - Level · pentagon · progress ring
 
 struct HomeLevelOrbRow: View {
-    let feed: HomeOrbFeed
     /// The store the Level loads from (not observed — the refresh tick below is the trigger).
     let repo: Repository
     let refreshTick: Int
@@ -53,105 +34,68 @@ struct HomeLevelOrbRow: View {
 
     @ObservedObject private var levelBar = LevelBarModel.shared
     @Environment(\.dynamicTypeSize) private var typeSize
-    /// A sheet over the tab (set by the shell) — combined with the explainer's own below.
-    @Environment(\.noopBackgroundCovered) private var covered
-    /// "What shapes your orb", opened by tapping the orb.
-    @State private var showExplainer = false
-    /// The explainer's "Level timeline" link: the timeline opens once the explainer has gone.
-    @State private var openTimelineAfterExplainer = false
 
-    private static let orbSide: CGFloat = 214
-    /// The quest ring: ~2/3 of its old 100 pt, so it sits in a corner instead of beside the blob.
-    private static let ringSide: CGFloat = 66
-    /// The ring's column (the ring plus its two-line label).
-    private static let ringColumn: CGFloat = 76
+    private static let pentagonSide: CGFloat = 252
+    /// The quest ring under the Level block: small, so the pentagon gets the rest of the width.
+    private static let ringSide: CGFloat = 54
 
     var body: some View {
         let trend = levelBar.trend
         let breakdown = trend?.now
         let pending = trend?.pendingToday == true
-        let confidence = HomeHeroMapping.levelConfidence(pendingToday: pending, coverage: breakdown?.coverage)
-        let inputs = TelosOrbInputs(
-            level: breakdown?.level,
-            partShares: breakdown.map { HomeHeroMapping.partShares($0.components) } ?? [:],
-            stress: feed.stress,
-            heartRateBpm: feed.restingHeartRate,
-            charge: feed.chargeToday,
-            effortRatio: feed.effortRatio,
-            confidence: confidence)
         let block = HomeLevelBlock(breakdown: breakdown,
                                    yesterday: trend?.yesterdayLevel,
                                    pending: pending,
                                    onOpen: onOpenLevel)
         Group {
             if typeSize.isAccessibilitySize {
-                // Large text: the orb on its own line, the Level and the ring beneath — no overlap.
+                // Large text: the pentagon on its own line, the Level and the ring beneath — no overlap.
                 VStack(alignment: .leading, spacing: TelosSpace.m) {
-                    orb(inputs).frame(height: Self.orbSide * 0.8).frame(maxWidth: .infinity)
+                    pentagon(breakdown, weekAgo: trend?.weekAgo, pending: pending)
+                        .frame(height: Self.pentagonSide)
+                        .frame(maxWidth: .infinity)
                     block
                     HomeQuestProgressRing(diameter: Self.ringSide)
-                        .frame(width: Self.ringColumn)
-                        .frame(maxWidth: .infinity, alignment: .trailing)
                 }
             } else {
-                // THREE COLUMNS, NOTHING STACKED ON THE ORB (owner: the ring overlapped the blob). The Level
-                // block and the small quest ring (bottom-trailing corner) take their widths first; the orb
-                // gets the space between them, up to 214 pt, and aspect-fits inside it — on a 375 pt phone
-                // it draws a little smaller rather than under the ring.
-                HStack(alignment: .center, spacing: TelosSpace.xs) {
-                    block
-                        .layoutPriority(1)
-                    orb(inputs)
-                        .frame(maxWidth: Self.orbSide, maxHeight: Self.orbSide)
+                // TWO COLUMNS, NOTHING ON THE PENTAGON (owner: the ring overlapped the blob). The Level and the
+                // small quest ring share the left one; the pentagon takes everything that is left.
+                HStack(alignment: .center, spacing: TelosSpace.s) {
+                    VStack(alignment: .leading, spacing: TelosSpace.s) {
+                        block
+                        HomeQuestProgressRing(diameter: Self.ringSide)
+                    }
+                    .layoutPriority(1)
+                    pentagon(breakdown, weekAgo: trend?.weekAgo, pending: pending)
                         .frame(maxWidth: .infinity)
-                    HomeQuestProgressRing(diameter: Self.ringSide)
-                        .frame(width: Self.ringColumn)
-                        .frame(maxHeight: .infinity, alignment: .bottom)
-                        .layoutPriority(1)
+                        .frame(height: Self.pentagonSide)
                 }
-                .frame(height: Self.orbSide)
             }
         }
         // Deduplicated by the tick inside the model: the shell asks for the same tick, so this is a no-op
         // on iOS and the only trigger on a host (macOS) whose shell never asks.
         .task(id: refreshTick) { await levelBar.refresh(repo: repo, tick: refreshTick) }
-        .sheet(isPresented: $showExplainer, onDismiss: {
-            // The timeline is the shell's sheet: it opens only once this one has gone.
-            if openTimelineAfterExplainer {
-                openTimelineAfterExplainer = false
-                onOpenLevel()
-            }
-        }) {
-            OrbExplainerSheet(inputs: inputs, breakdown: breakdown, pending: pending,
-                              onOpenTimeline: {
-                                  openTimelineAfterExplainer = true
-                                  showExplainer = false
-                              })
-        }
     }
 
-    /// The orb as a button: tap → what shapes it and how it has grown (`OrbExplainerSheet`).
-    ///
-    /// Cost: TelosOrb — drawn once per data change; an 8 s burst of animated transforms after appear and
-    /// after each value change, then at rest. No glow behind it (decision 19).
-    private func orb(_ inputs: TelosOrbInputs) -> some View {
+    /// The five parts as a pentagon, as a button: tap → the Level timeline, like the number beside it.
+    private func pentagon(_ breakdown: LevelBreakdown?, weekAgo: LevelBreakdown?, pending: Bool) -> some View {
         Button {
             TelosHaptics.play(.select)
-            showExplainer = true
+            onOpenLevel()
         } label: {
-            TelosOrb(inputs: inputs, tint: .green, style: .hero, clock: .burst(seconds: 8))
-                // Equal inputs → skipped: the hero's other state (the explainer flag, the Level model's
-                // publishes) never re-renders the orb.
-                .equatable()
-                // The orb itself takes no touches; this circle is the button's hit area.
-                .background(Color.clear.contentShape(Circle()))
+            LevelPentagonHero(breakdown: breakdown, weekAgo: weekAgo, pending: pending)
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        // Stills under its own explainer too (the shell's covered flag only knows the shell's sheets).
-        .environment(\.noopBackgroundCovered, covered || showExplainer)
-        .accessibilityLabel(Text("Your orb — opens what shapes it"))
-        // The lobe glyphs name the parts visually; VoiceOver hears them here.
-        .accessibilityValue(Text(verbatim: HomeHeroMapping.orbAccessibilityValue(inputs)))
+        .accessibilityElement(children: .ignore)
+        .accessibilityAddTraits(.isButton)
+        .accessibilityLabel(Text(verbatim: LevelPart.allCases.map { part -> String in
+            let score = breakdown?.components.first { $0.part == part }?.score
+            let before = weekAgo?.components.first { $0.part == part }?.score
+            let trend = LevelPartTrend.change(now: score, before: before).map { ($0.value < 0 ? ", −" : ", +") + $0.text } ?? ""
+            return levelPartLabel(part) + " " + (score.map { TelosFormat.integer($0) } ?? String(localized: "not measured")) + trend
+        }.joined(separator: ", ")))
+        .accessibilityHint(Text("Opens the level timeline"))
     }
 }
 

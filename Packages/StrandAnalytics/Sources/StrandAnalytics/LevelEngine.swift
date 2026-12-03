@@ -17,20 +17,24 @@ import Foundation
 // 14-night spread), strength is a twelve-week best and training load a 42-day chronic figure — so a bad
 // night, a deload week or one missed session barely moves the level, and months of real progress do.
 //
-// THE RECIPE (ledger epoch 4, `LevelLedger.currentEpoch`) — ONE RECIPE FOR THE WHOLE HISTORY. Every
+// THE RECIPE (ledger epoch 6, `LevelLedger.currentEpoch`) — ONE RECIPE FOR THE WHOLE HISTORY. Every
 // scored input is something the strap, the WHOOP data or the workout log carried in January as it does
 // now, so a day in January and a day today are scored the same way and can be compared:
 //
-//   · SLEEP  (30 %) — deep + REM minutes (0.60), night HRV (0.25), bedtime/wake regularity (0.15:
-//                     the night-to-night drift, lower is better). 7-night means. EPOCH 5 RESTORED THIS:
-//                     epoch 4 had swapped in duration-vs-need and a 14-night wake SD, which the owner
-//                     found flattened the level ("my best days had the best scores; now everything is
-//                     flattened out"). Only the owner's two decisions stay: no ceiling, and meditation
-//                     only as a deduction.
-//   · MUSCLE (24 %) — strength (0.60: the estimated-1RM index) and chronic training load (0.40).
-//   · HEART  (23 %) — HRV (0.5) and resting HR (0.5, lower is better). 7-day means.
-//   · LUNGS  (12 %) — VO₂max (0.75) and respiratory rate (0.25, lower is better, 7-day mean).
-//   · FOCUS  (11 %) — daytime calm only (7-day mean RMSSD over the still, scored waking hours).
+//   · HEART  (40 %) — HRV (0.55) and resting HR (0.45, lower is better). 7-day means. HRV is counted here
+//                     and nowhere else.
+//   · SLEEP  (26 %) — sleep length (0.35), bedtime/wake regularity (0.35: the night-to-night drift, lower
+//                     is better) and deep + REM minutes (0.30). 7-night means.
+//   · MUSCLE (24 %) — chronic training load (0.65: kilograms lifted, 42-day) and strength (0.35: the
+//                     estimated-1RM index).
+//   · LUNGS  (6 %)  — VO₂max (0.50), cardio load (0.30: minutes × heart-rate zone, 42-day) and respiratory rate
+//                     (0.20, lower is better, 7-day mean). Cardio is 1.8 % of the level on purpose: most of
+//                     what it does already shows in HRV and resting HR.
+//   · FOCUS  (4 %)  — daytime calm only (7-day mean RMSSD over the still, scored waking hours).
+//
+// EPOCH 6 (owner, 2026-12): the level must follow low resting HR, high HRV, regular training volume and long,
+// regular sleep. Those five readings carry 73.8 % (44.6 % before). Lungs and focus shrank because both are only
+// measured since the app was installed, so their own average sits inside the recent period by construction.
 //
 // MEDITATION IS NOT A PLUS ANY MORE — ONLY A DEDUCTION, AND ONLY IN ITS ERA. (Owner decision, 2026-09-29:
 // meditation did not exist in the app in January, so it must not lift today's level over January's.) It
@@ -64,13 +68,12 @@ import Foundation
 public struct LevelInputs: Equatable, Sendable {
     /// Deep + REM minutes a night, 7-night mean.
     public var restorativeMin: Double?
-    /// Night HRV, 7-night mean. NOT SCORED since epoch 4 (HRV is counted once, in heart); kept so the
+    /// Night HRV, 7-night mean. NOT SCORED (epoch 6: HRV is counted once, in heart); kept so the
     /// missing-input list can still say whether a night carried HRV.
     public var sleepHrv: Double?
-    /// Wake-time regularity: the circular SD of wake times over the last 14 nights, in minutes
-    /// (`SleepRegularity.wakeSdMin`, needs 7). Lower is better.
+    /// How far bedtime and wake time moved against the night before, in minutes (7-night mean). Lower is better.
     public var regularityMin: Double?
-    /// Sleep duration against need: the 7-night mean of asleep ÷ need. Not capped (see the header).
+    /// Sleep length: the 7-night mean of asleep ÷ `LevelEngine.referenceSleepHours`. Not capped (see the header).
     public var sleepDurationRatio: Double?
     /// HRV, 7-day mean.
     public var hrv: Double?
@@ -81,8 +84,10 @@ public struct LevelInputs: Equatable, Sendable {
     public var respRate: Double?
     /// The estimated-1RM strength index as of the day.
     public var strengthIndex: Double?
-    /// Chronic training load as of the day.
+    /// Chronic training load as of the day: the 42-day weighted average of kilograms lifted.
     public var chronicLoad: Double?
+    /// Chronic cardio load as of the day: the 42-day weighted average of cardio minutes × heart-rate zone.
+    public var cardioLoad: Double?
     /// Daytime calm, 7-day mean.
     public var daytimeRmssd: Double?
     /// Meditation-era days in the level's 7-day window that had data and fell under that day's minimum —
@@ -105,6 +110,7 @@ public struct LevelInputs: Equatable, Sendable {
         respRate: Double? = nil,
         strengthIndex: Double? = nil,
         chronicLoad: Double? = nil,
+        cardioLoad: Double? = nil,
         daytimeRmssd: Double? = nil,
         meditationMissedDays: Int? = nil,
         steps: Int? = nil
@@ -119,6 +125,7 @@ public struct LevelInputs: Equatable, Sendable {
         self.respRate = respRate
         self.strengthIndex = strengthIndex
         self.chronicLoad = chronicLoad
+        self.cardioLoad = cardioLoad
         self.daytimeRmssd = daytimeRmssd
         self.meditationMissedDays = meditationMissedDays
         self.steps = steps
@@ -135,11 +142,11 @@ public enum LevelPart: String, CaseIterable, Sendable, Codable {
 
     public var weight: Double {
         switch self {
-        case .sleep: return 0.30
-        case .heart: return 0.23
-        case .lungs: return 0.12
+        case .sleep: return 0.26
+        case .heart: return 0.40
+        case .lungs: return 0.06
         case .muscle: return 0.24
-        case .focus: return 0.11
+        case .focus: return 0.04
         }
     }
 }
@@ -189,9 +196,16 @@ public struct LevelBreakdown: Equatable, Sendable {
     }
 
     /// Level points the meditation term deducted (0 outside the meditation era or with nothing missed).
-    /// DERIVED from the stored figures — `raw × stepPenalty − level` — so a breakdown rebuilt from the
-    /// ledger (`FrozenLevel.breakdown`) carries it without a new stored field.
-    public var meditationPenalty: Double { Swift.max(0, raw * stepPenalty - level) }
+    /// DERIVED from the stored figures — the score after steps minus the level — so a breakdown rebuilt from
+    /// the ledger (`FrozenLevel.breakdown`) carries it without a new stored field.
+    public var meditationPenalty: Double {
+        Swift.max(0, LevelEngine.afterSteps(raw: raw, multiplier: stepPenalty) - level)
+    }
+
+    /// Level points the step multiplier alone took away (never the meditation deduction).
+    public var stepDeduction: Double {
+        Swift.max(0, raw - LevelEngine.afterSteps(raw: raw, multiplier: stepPenalty))
+    }
 
     /// `coverage` as whole per cent — the figure the breakdown puts on screen beside the level, so a
     /// level built from half the formula cannot read like one built from all of it.
@@ -220,6 +234,10 @@ public enum LevelEngine {
 
     /// Steps at or above this add nothing; below it they scale the whole score down.
     public static let stepsFloor = 6000
+
+    /// The fixed length sleep is measured against, in hours. FIXED on purpose: the app's personal sleep need is
+    /// re-estimated over time, and a moving need would shift the level against a frozen baseline.
+    public static let referenceSleepHours: Double = 8
 
     /// The most the step penalty can take away, at zero steps.
     public static let stepsMaxPenalty: Double = 0.15
@@ -276,20 +294,20 @@ public enum LevelEngine {
     /// measured one. On a fresh install that is exactly what happened — a level of 0.0 at 11 % coverage,
     /// frozen for the day and then dragged through the 3- and 30-day means for a month.
     ///
-    /// 0.40 is deliberately below the 0.53 a band-only wearer reaches with sleep and heart alone on their
-    /// first week, and above the 0.35 that any two of the small parts can reach between them. Below it
+    /// 0.45 is below the 0.66 a band-only wearer reaches with sleep and heart alone on their first week, and
+    /// above the 0.40 heart carries by itself, so no single part can be the whole level. Below it
     /// `compute` returns nil, the headline reads "–", and the day settles as a gap rather than as a score.
-    public static let minCoverage: Double = 0.40
+    public static let minCoverage: Double = 0.45
 
     /// How many of the last N days a rolling mean needs before it is a reading.
     public static let rollingDays = 7
     public static let rollingMinDays = 3
 
     /// The shares inside each part. HRV is in exactly one of them (heart); focus is daytime calm alone.
-    public static let sleepShares = (restorative: 0.60, hrv: 0.25, regularity: 0.15)
-    public static let heartShares = (hrv: 0.5, rhr: 0.5)
-    public static let lungsShares = (vo2max: 0.75, respRate: 0.25)
-    public static let muscleShares = (strength: 0.60, load: 0.40)
+    public static let sleepShares = (restorative: 0.30, duration: 0.35, regularity: 0.35)
+    public static let heartShares = (hrv: 0.55, rhr: 0.45)
+    public static let lungsShares = (vo2max: 0.50, respRate: 0.20, cardio: 0.30)
+    public static let muscleShares = (strength: 0.35, load: 0.65)
     public static let focusShares = (calm: 1.0, meditation: 0.0)
 
     /// Weighted average over the sub-scores that are present, their shares re-normalised.
@@ -324,7 +342,7 @@ public enum LevelEngine {
     public static func sleepSubScores(_ i: LevelInputs, _ b: [LevelMetric: Baseline]) -> [(LevelDriver, Double?, Double)] {
         [
             (.restorativeSleep, scored(i.restorativeMin, .restorativeMin, b, higherIsBetter: true), sleepShares.restorative),
-            (.sleepHrv, scored(i.sleepHrv, .hrv, b, higherIsBetter: true), sleepShares.hrv),
+            (.sleepDuration, scored(i.sleepDurationRatio, .sleepDurationRatio, b, higherIsBetter: true), sleepShares.duration),
             (.sleepRegularity, scored(i.regularityMin, .sleepRegularityMin, b, higherIsBetter: false), sleepShares.regularity),
         ]
     }
@@ -340,6 +358,7 @@ public enum LevelEngine {
         [
             (.vo2max, scored(i.vo2max, .vo2max, b, higherIsBetter: true), lungsShares.vo2max),
             (.respRate, scored(i.respRate, .respRate, b, higherIsBetter: false), lungsShares.respRate),
+            (.cardio, scored(i.cardioLoad, .cardioLoad, b, higherIsBetter: true), lungsShares.cardio),
         ]
     }
 
@@ -367,6 +386,12 @@ public enum LevelEngine {
         guard let steps, steps < stepsFloor else { return 1 }
         let shortfall = Double(stepsFloor - steps) / Double(stepsFloor)
         return Swift.max(1 - stepsMaxPenalty * shortfall, 1 - stepsMaxPenalty)
+    }
+
+    /// The score after the step multiplier. Below zero the multiplier is mirrored: a plain product would pull a
+    /// negative score TOWARD zero, so too few steps would have raised the level.
+    public static func afterSteps(raw: Double, multiplier: Double) -> Double {
+        raw >= 0 ? raw * multiplier : raw * (2 - multiplier)
     }
 
     /// The level. Weights redistributed over the parts that have data; nothing clamped. The meditation
@@ -397,6 +422,6 @@ public enum LevelEngine {
         let penalty = stepPenalty(inputs.steps)
         let meditation = meditationPenalty(missedDays: inputs.meditationMissedDays)
         return LevelBreakdown(components: components, raw: raw, stepPenalty: penalty,
-                              level: raw * penalty - meditation, coverage: presentWeight)
+                              level: afterSteps(raw: raw, multiplier: penalty) - meditation, coverage: presentWeight)
     }
 }

@@ -2,7 +2,8 @@ import SwiftUI
 import StrandDesign
 import StrandAnalytics
 
-// OrbExplainerSheet.swift — "What shapes your orb", opened by tapping the orb on Today.
+// OrbExplainerSheet.swift — "What shapes your orb". NOT SHOWN since Home draws the pentagon instead of the orb.
+// It was opened by tapping the orb on Today.
 //
 // The orb is an instrument (decision 18): every visible property is one of today's numbers. This sheet
 // says which, in plain words, with TODAY's value beside each channel (the SAME `TelosOrbInputs` the orb

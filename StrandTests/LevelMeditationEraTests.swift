@@ -132,7 +132,7 @@ final class LevelMeditationEraTests: XCTestCase {
     // MARK: - The recompute
 
     func testTheEpochIsFiveAndALedgerFromEpochFourIsEmptiedOnceThenHolds() throws {
-        XCTAssertEqual(LevelLedger.currentEpoch, 5)
+        XCTAssertEqual(LevelLedger.currentEpoch, 6)
         let ledger = LevelLedger(fileURL: nil)
         let written = FrozenLevel(
             day: "2026-09-16",
@@ -145,7 +145,7 @@ final class LevelMeditationEraTests: XCTestCase {
         XCTAssertTrue(ledger.adoptCurrentEpochIfNeeded(rescoreDone: true) { refrozen += 1 })
         XCTAssertEqual(refrozen, 1, "the baselines are re-derived first")
         XCTAssertNil(ledger.entry("2026-09-16"), "every day is walked again under the new recipe")
-        XCTAssertEqual(ledger.epoch, 5)
+        XCTAssertEqual(ledger.epoch, 6)
         // From here on, a committed day never changes again.
         XCTAssertTrue(ledger.write(written))
         XCTAssertFalse(ledger.adoptCurrentEpochIfNeeded(rescoreDone: true) { refrozen += 1 })
@@ -160,8 +160,8 @@ final class LevelMeditationEraTests: XCTestCase {
         var s = series(meditation: [:])
         s.sleepTimings = timings
         let history = LevelWiring.baselineHistory(days: keys.map(row), series: s, calendar: calendar)
-        // Epoch 5: sleep duration against need is not a level input any more.
-        XCTAssertTrue(history[.sleepDurationRatio, default: []].isEmpty)
+        // Epoch 6: sleep length is a level input, against the fixed reference (450 of 480 minutes here).
+        XCTAssertEqual(history[.sleepDurationRatio]?.last ?? 0, 450.0 / 480.0, accuracy: 1e-9)
         XCTAssertFalse(history[.sleepRegularityMin, default: []].isEmpty)
         XCTAssertEqual(history[.sleepRegularityMin]?.last ?? -1, 0, accuracy: 1e-6, "same bed and wake every night")
     }

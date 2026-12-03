@@ -4,6 +4,7 @@ import UIKit
 import WidgetKit
 import StrandAnalytics
 import StrandImport
+import StrandDesign
 
 extension WidgetSnapshot {
     /// The ACTIVE device's charge for the widget (#2075).
@@ -367,6 +368,8 @@ extension WidgetSnapshot {
         snap.waterEnabled = publishWaterEnabled().on
         snap.waterDay = Repository.localDayKey(now)
         snap.waterGoalMl = model.repo.hydrationGoalML(profileSex: model.profile.sex)
+        let drinks = model.repo.hydrationEntries(day: Repository.localDayKey(now))
+        snap.waterWindowMl = WaterPlan.totals(drinks.map { (at: $0.loggedAt, ml: $0.amountMl) })
     }
 
     /// Republish only the water, after a drink was logged or the widget's own taps were drained.

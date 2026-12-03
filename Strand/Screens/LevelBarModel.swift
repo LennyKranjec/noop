@@ -28,13 +28,14 @@ import WhoopStore
 /// invisible: a level missing VO₂max and strength reads exactly like one that has them. The sheet names
 /// what is absent so the wearer can tell a level that is low from one that is merely partial.
 enum LevelMissingInput: String, CaseIterable, Identifiable {
-    case restorativeSleep, hrv, regularity, rhr, vo2max, respRate, strength, trainingLoad, daytimeCalm, steps
+    case restorativeSleep, sleepDuration, hrv, regularity, rhr, vo2max, respRate, strength, trainingLoad, cardio, daytimeCalm, steps
 
     var id: String { rawValue }
 
     var label: String {
         switch self {
         case .restorativeSleep: return "Deep + REM sleep"
+        case .sleepDuration: return "Sleep length"
         case .hrv: return "Night HRV"
         case .regularity: return "Sleep regularity"
         case .rhr: return "Resting heart rate"
@@ -42,6 +43,7 @@ enum LevelMissingInput: String, CaseIterable, Identifiable {
         case .respRate: return "Respiratory rate"
         case .strength: return "Strength"
         case .trainingLoad: return "Training load"
+        case .cardio: return "Cardio"
         case .daytimeCalm: return "Daytime calm"
         case .steps: return "Steps"
         }
@@ -50,6 +52,7 @@ enum LevelMissingInput: String, CaseIterable, Identifiable {
     var hint: String {
         switch self {
         case .restorativeSleep: return "No staged night in the last 7 days."
+        case .sleepDuration: return "Needs 3 of the last 7 nights with a sleep length."
         case .hrv: return "No night HRV in the last 7 days."
         case .regularity: return "Needs two nights in a row with bed and wake times."
         case .rhr: return "No resting heart rate in the last 7 days."
@@ -57,6 +60,7 @@ enum LevelMissingInput: String, CaseIterable, Identifiable {
         case .respRate: return "No respiratory rate in the last 7 days."
         case .strength: return "No lifting in the last 12 weeks: import your lifting log."
         case .trainingLoad: return "No lifting volume logged in the last 6 months."
+        case .cardio: return "No cardio session in the last 6 months."
         case .daytimeCalm: return "Wear the strap during the day so calm hours can be scored."
         case .steps: return "No step count, so the step multiplier is not applied."
         }
@@ -66,6 +70,7 @@ enum LevelMissingInput: String, CaseIterable, Identifiable {
     static func from(_ inputs: LevelInputs) -> [LevelMissingInput] {
         var out: [LevelMissingInput] = []
         if inputs.restorativeMin == nil { out.append(.restorativeSleep) }
+        if inputs.sleepDurationRatio == nil { out.append(.sleepDuration) }
         if inputs.hrv == nil && inputs.sleepHrv == nil { out.append(.hrv) }
         if inputs.regularityMin == nil { out.append(.regularity) }
         if inputs.rhr == nil { out.append(.rhr) }
@@ -73,6 +78,7 @@ enum LevelMissingInput: String, CaseIterable, Identifiable {
         if inputs.respRate == nil { out.append(.respRate) }
         if inputs.strengthIndex == nil { out.append(.strength) }
         if inputs.chronicLoad == nil { out.append(.trainingLoad) }
+        if inputs.cardioLoad == nil { out.append(.cardio) }
         if inputs.daytimeRmssd == nil { out.append(.daytimeCalm) }
         if inputs.steps == nil { out.append(.steps) }
         return out
@@ -447,6 +453,8 @@ final class LevelBarModel: ObservableObject {
             now: shown?.breakdown,
             threeDaysAgo: written(-3)?.breakdown,
             monthAgo: written(-30)?.breakdown,
+            // A week back, or the day beside it when that one was never written.
+            weekAgo: (written(-7) ?? written(-8) ?? written(-6))?.breakdown,
             threeDayMean: mean(over: 3, need: 2),
             monthMean: mean(over: 30, need: 10),
             yesterdayLevel: written(-1)?.level,
@@ -553,10 +561,15 @@ final class LevelBarModel: ObservableObject {
             calm = await repo.bankedDaytimeRmssd()
         }
 
-        let lastLift = [strength.last?.day, muscle.keys.max()].compactMap { $0 }.max()
+        let rows = await repo.workoutRows()
+        let hrMax = StrainScorer.robustObservedHRmax(workoutPeaks: rows.compactMap { $0.maxHr.map(Double.init) })
+        let cardio = LevelWiring.cardioByDay(rows, hrMax: hrMax)
+        // The days that HAD lifting, not the index rows (those run on to the day of the import).
+        let lastLift = muscle.keys.max() ?? strength.last?.day
         if lastLiftingDataDay != lastLift { lastLiftingDataDay = lastLift }
         return LevelSeries(vo2max: vo2, muscleByDay: muscle, meditation: meditation,
-                           sleepTimings: timings, daytimeRmssd: calm, strengthIndex: strength)
+                           sleepTimings: timings, daytimeRmssd: calm, strengthIndex: strength,
+                           cardioByDay: cardio)
     }
 
 }

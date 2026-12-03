@@ -80,7 +80,7 @@ public enum LevelMetric: String, CaseIterable, Sendable, Codable {
     /// How far bedtime and wake time moved against the night before, in minutes (7-night mean, lower is
     /// better). Epoch 4 briefly redefined it as a 14-night wake SD; epoch 5 restored this definition.
     case sleepRegularityMin
-    /// Sleep duration against need: the 7-night mean of asleep ÷ need (epoch 4). Higher is better, and
+    /// Sleep length: the 7-night mean of asleep ÷ the fixed reference (epoch 6). Higher is better, and
     /// NOT capped — see `LevelEngine`'s header.
     case sleepDurationRatio
     case hrv
@@ -91,6 +91,8 @@ public enum LevelMetric: String, CaseIterable, Sendable, Codable {
     case strengthIndex
     /// Chronic training load: a 42-day exponentially weighted volume load.
     case chronicLoad
+    /// Chronic cardio load: the 42-day exponentially weighted average of cardio minutes × zone.
+    case cardioLoad
     /// Mean RMSSD over the day's still, scored waking hours — daytime calm (7-day mean).
     case daytimeRmssd
 }
@@ -120,7 +122,7 @@ public enum LevelBaselines {
     public static let table: [LevelMetric: Baseline] = [
         .restorativeMin: entry(mean: 170, sd: 25),
         .sleepRegularityMin: entry(mean: 45, sd: 15),
-        // HEALTH_V2 H6: a week at 95 % of need, ± 8 %.
+        // A week at 95 % of the reference length, ± 8 %.
         .sleepDurationRatio: entry(mean: 0.95, sd: 0.08),
         .hrv: entry(mean: 50, sd: 8),
         .rhr: entry(mean: 60, sd: 5),
@@ -128,6 +130,7 @@ public enum LevelBaselines {
         .respRate: entry(mean: 16, sd: 1.5),
         .strengthIndex: entry(mean: 1.0, sd: 0.08),
         .chronicLoad: entry(mean: 3000, sd: 1200),
+        .cardioLoad: entry(mean: 35, sd: 18),
         .daytimeRmssd: entry(mean: 35, sd: 7),
     ]
 

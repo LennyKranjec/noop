@@ -84,7 +84,7 @@ struct FrozenLevel: Codable, Equatable {
             let sum = scored.reduce(0) { $0 + ($1.score ?? 0) * $1.effectiveWeight }
             let raw = weight > 0 ? sum / weight : 0
             self.raw = raw
-            self.level = raw * stepPenalty
+            self.level = LevelEngine.afterSteps(raw: raw, multiplier: stepPenalty)
         }
         self.drivers = drivers
         self.missing = missing.map(\.rawValue)

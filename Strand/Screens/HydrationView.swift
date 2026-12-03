@@ -55,11 +55,12 @@ struct HydrationView: View {
                        topBackground: liquidScaffoldSky()) {
             VStack(alignment: .leading, spacing: NoopMetrics.sectionGap) {
                 ringSection
+                planSection
                 logSection
                 entriesSection
                 historySection
                 todayTotalSection
-                Text("A simple goal that adjusts to your effort. General wellness guidance, not medical advice.")
+                Text(verbatim: "Dein eigener Trinkplan. Allgemeine Orientierung, keine medizinische Beratung.")
                     .font(StrandFont.footnote)
                     .foregroundStyle(StrandPalette.textTertiary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -123,6 +124,37 @@ struct HydrationView: View {
                     .foregroundStyle(StrandPalette.textTertiary)
             }
             .frame(maxWidth: .infinity)
+        }
+    }
+
+    // MARK: - The drinking plan, window by window
+
+    private var planSection: some View {
+        card(padding: 18) {
+            // Re-read once a minute so the marked window moves on while the screen is open.
+            TimelineView(.periodic(from: .now, by: 60)) { context in
+                let current = WaterPlan.index(at: context.date)
+                let totals = WaterPlan.totals(entries.map { (at: $0.loggedAt, ml: $0.amountMl) })
+                VStack(alignment: .leading, spacing: NoopMetrics.gap) {
+                    Text(verbatim: "Trinkplan").strandOverline()
+                    ForEach(Array(WaterPlan.slots.enumerated()), id: \.element.id) { i, slot in
+                        HStack(alignment: .firstTextBaseline, spacing: 10) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(verbatim: slot.label)
+                                    .font(StrandFont.subhead.weight(i == current ? .semibold : .regular))
+                                Text(verbatim: slot.hint)
+                                    .font(StrandFont.footnote)
+                                    .foregroundStyle(StrandPalette.textTertiary)
+                            }
+                            Spacer(minLength: 8)
+                            Text(verbatim: WaterPlan.progress(totals[i], of: slot))
+                                .font(StrandFont.subhead.weight(i == current ? .semibold : .regular))
+                        }
+                        .foregroundStyle(i == current ? StrandPalette.textPrimary : StrandPalette.textSecondary)
+                        .accessibilityElement(children: .combine)
+                    }
+                }
+            }
         }
     }
 

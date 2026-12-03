@@ -62,7 +62,7 @@ enum LevelCoachNote {
     ///
     /// Every number the model may use is here and already computed: the part's own 0–100 score, the
     /// POINTS OF LEVEL it currently contributes, and the points still on the table. Those last two are
-    /// what "weighting" means — sleep at 0.30 and lungs at 0.07 are not comparable as scores, and a
+    /// what "weighting" means — heart at 0.40 and focus at 0.04 are not comparable as scores, and a
     /// model shown only the scores would praise a lungs figure that is worth almost nothing.
     static func systemPrompt(_ breakdown: LevelBreakdown,
                              day: String = DailyMissionStore.dayKey()) -> String {
@@ -98,9 +98,14 @@ enum LevelCoachNote {
                 s += "to the others.\n"
             }
         }
+        // TWO DEDUCTIONS, NAMED SEPARATELY. The step line used to carry the meditation deduction too.
         if breakdown.stepPenalty < 1 {
-            s += String(format: "STEP PENALTY: %.1f points lost for a day under the step floor.\n",
-                        breakdown.raw - breakdown.level)
+            s += String(format: "STEP PENALTY: %.1f points lost for a week under the step floor.\n",
+                        breakdown.stepDeduction)
+        }
+        if breakdown.meditationPenalty > 0.05 {
+            s += String(format: "MEDITATION DEDUCTION: %.1f points lost for missed meditation days.\n",
+                        breakdown.meditationPenalty)
         }
         return s
     }
@@ -110,7 +115,7 @@ enum LevelCoachNote {
         case .sleep: return "sleep"
         case .heart: return "heart"
         case .lungs: return "lungs"
-        case .muscle: return "training volume"
+        case .muscle: return "muscle (training volume and strength)"
         case .focus: return "focus"
         }
     }

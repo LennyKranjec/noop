@@ -224,10 +224,12 @@ private struct CoachScreen: View, Equatable {
     /// The Habits hub and Goals, reached from the Coach (decision 3 / 14).
     @State private var showHabits = false
     @State private var showGoals = false
-    /// The software keyboard is up. The dock's two chip rows step aside while it is (see `composerDock`).
+    /// The software keyboard is up. The dock's suggestion row steps aside while it is (see `composerDock`).
     /// Read from the keyboard notifications rather than `composerFocused`, so the key-repair field raising
     /// the keyboard gets the same room.
     @State private var keyboardUp = false
+    /// The keyboard's top edge on screen while it is up, nil when it is down. See `chatScreen`.
+    @State private var keyboardTop: CGFloat? = nil
 
     // K4: on-device voice input for the composer (iOS only). macOS gets a no-op stub via
     // `#if os(iOS)` guards — the shared file keeps compiling for both targets.
@@ -395,6 +397,14 @@ private struct CoachScreen: View, Equatable {
         }
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
             if keyboardUp { keyboardUp = false }
+            withAnimation(.easeOut(duration: 0.25)) { keyboardTop = nil }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillChangeFrameNotification)) { note in
+            guard let frame = note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect else { return }
+            let seconds = note.userInfo?[UIResponder.keyboardAnimationDurationUserInfoKey] as? Double ?? 0.25
+            // An end frame at or below the screen's bottom is a keyboard on its way out.
+            let top: CGFloat? = frame.minY < UIScreen.main.bounds.maxY ? frame.minY : nil
+            withAnimation(.easeOut(duration: seconds)) { keyboardTop = top }
         }
         // A dictation left running when the wearer switches tab keeps the microphone open behind a
         // screen they can no longer see. The words so far are already in the draft.
@@ -475,8 +485,9 @@ private struct CoachScreen: View, Equatable {
                 .contentShape(Rectangle())
             }
             .accessibilityLabel("Model")
+            ideasMenu
             Spacer(minLength: 0)
-            budgetPill
+            if keyboardUp { hideKeyboardButton } else { budgetPill }
         }
         // Re-read after every turn, and whenever the model changes — the reading lives in preferences
         // rather than on the engine, so nothing publishes it. `sending` is the trigger that matters:
@@ -659,20 +670,56 @@ private struct CoachScreen: View, Equatable {
         return id.contains("/") ? String(id.split(separator: "/").last ?? "") : id
     }
 
+    /// Puts the keyboard away. In the dock rather than in a bar on top of the keyboard: that bar is one more
+    /// strip the first layout did not count, and it pushed the conversation further up.
+    private var hideKeyboardButton: some View {
+        Button {
+            composerFocused = false
+        } label: {
+            Image(systemName: "keyboard.chevron.compact.down")
+                .font(TelosType.glyphRow)
+                .foregroundStyle(TelosColor.textSecondary)
+                .frame(width: TelosSpace.hitTarget, height: 36)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(TelosPressButtonStyle())
+        .accessibilityLabel("Hide the keyboard")
+    }
+
     /// What the floating title row takes: the 44 pt buttons plus the padding around them. The transcript
     /// insets by exactly this, so the first message starts clear of the title instead of under it.
     private var coachTitleOverlayHeight: CGFloat { TelosSpace.hitTarget + TelosSpace.xs + TelosSpace.m }
 
-    /// The full-screen chat: transcript underneath, title row floating over it, composer docked below.
+    /// The full-screen chat, lifted clear of the keyboard.
+    ///
+    /// MEASURED, NOT LEFT TO SWIFTUI. The tab bar leaves the layout the moment the keyboard appears, so the
+    /// screen grew downward after the system had already worked out how far to move, and the input line sat
+    /// under the keyboard on the first tap. The lift is now the real overlap: this view's bottom edge against
+    /// the keyboard's top edge, worked out again whenever either moves.
+    @ViewBuilder
     private var chatScreen: some View {
+        #if os(iOS)
+        GeometryReader { geo in
+            chatContent
+                .padding(.bottom, max(0, geo.frame(in: .global).maxY - (keyboardTop ?? .greatestFiniteMagnitude)))
+        }
+        .ignoresSafeArea(.keyboard, edges: .bottom)
+        .background(TelosColor.canvas.ignoresSafeArea())
+        #else
+        chatContent
+        #endif
+    }
+
+    /// Transcript underneath, title row floating over it, composer docked below.
+    private var chatContent: some View {
         ZStack(alignment: .top) {
             TelosColor.canvas.ignoresSafeArea()
 
             CoachTranscriptList(coach: coach, sending: chrome.sending, onSave: saveAdvice)
                 // PUTTING THE KEYBOARD AWAY. On a phone the keyboard covers most of the reply, and the
                 // composer's own Send is the only thing that used to dismiss it — so reading an answer
-                // meant sending something first. Dragging the transcript now lowers it, and the keyboard
-                // bar below carries an explicit Done for the case where there is nothing to scroll.
+                // meant sending something first. Dragging the transcript now lowers it, and the dock
+                // carries a hide button for the case where there is nothing to scroll.
                 .scrollDismissesKeyboard(.interactively)
                 // The room the title takes, so the first message can still be scrolled clear of it.
                 .safeAreaInset(edge: .top, spacing: 0) {
@@ -749,11 +796,9 @@ private struct CoachScreen: View, Equatable {
     /// (`TelosTabBarMetrics.contentInset`), so the band's bottom edge is the bar's top edge. With the
     /// keyboard up the shell drops that inset and hides the bar, and the band rides the keyboard.
     ///
-    /// COMPACT, SO THE CONVERSATION KEEPS THE SCREEN. The chip rows are 36 pt (32 pt chips) and the
-    /// model row the same, as they were before 2.0 — four 44 pt rows plus the bar and the keyboard left
-    /// a phone a sliver of transcript. While the keyboard is up the two chip rows step aside entirely
-    /// (they are for starting a question, not for one being typed), so the band is just the model row
-    /// and the input line; they come back the moment the keyboard goes. Chrome text is capped at
+    /// COMPACT, SO THE CONVERSATION KEEPS THE SCREEN (owner: "more suggestions on screen than coach text").
+    /// An empty chat offers two suggestions in one row. Once there is a conversation there is no row at all:
+    /// follow-ups and the named analyses are behind one "Ideas" button in the model row. Chrome text is capped at
     /// xxLarge (as the tab bar caps its own) so a large text size cannot grow the band over the chat;
     /// the input line itself still scales fully.
     private var composerDock: some View {
@@ -764,13 +809,9 @@ private struct CoachScreen: View, Equatable {
                 // error branch, never on its own flag, so it cannot outlive the message justifying it.
                 if chrome.keyRejected { keyRepairPanel }
             }
-            if !keyboardUp {
-                // K7: follow-ups after a reply, the opening chips before one.
-                Group {
-                    if showFollowUpChips { followUpChips } else { suggestionChips }
-                    analysisChips
-                }
-                .dynamicTypeSize(...DynamicTypeSize.xxLarge)
+            if !keyboardUp, !chrome.hasMessages {
+                suggestionChips
+                    .dynamicTypeSize(...DynamicTypeSize.xxLarge)
             }
             modelChip
                 .dynamicTypeSize(...DynamicTypeSize.xxLarge)
@@ -782,7 +823,8 @@ private struct CoachScreen: View, Equatable {
         }
         .padding(.horizontal, TelosSpace.l)
         .padding(.top, TelosSpace.s)
-        .padding(.bottom, TelosSpace.xs)
+        // A little air under the input line, so it never touches the tab bar or the keyboard.
+        .padding(.bottom, TelosSpace.m)
         .background(TelosColor.surface.ignoresSafeArea(edges: .bottom))
         .overlay(alignment: .top) {
             Rectangle().fill(TelosColor.line).frame(height: TelosStroke.line)
@@ -827,7 +869,7 @@ private struct CoachScreen: View, Equatable {
     private var suggestionChips: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: TelosSpace.s) {
-                ForEach(chrome.suggestions, id: \.self) { prompt in
+                ForEach(chrome.suggestions.prefix(2), id: \.self) { prompt in
                     Button {
                         send(prompt)
                     } label: {
@@ -842,23 +884,30 @@ private struct CoachScreen: View, Equatable {
         }
     }
 
-    /// Named deep analyses: the chip shows only the name, the model gets the full brief.
-    private var analysisChips: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: TelosSpace.s) {
+    /// Every other suggestion, one tap away: follow-ups after a reply, and the named deep analyses (the row
+    /// shows only the name, the model gets the full brief).
+    private var ideasMenu: some View {
+        Menu {
+            if showFollowUpChips {
+                Section {
+                    ForEach(AICoachEngine.followUpSuggestions, id: \.self) { prompt in
+                        Button(prompt) { send(prompt) }
+                    }
+                }
+            }
+            Section {
                 ForEach(CoachAnalysisPreset.all) { preset in
                     Button {
                         sendAnalysis(preset)
                     } label: {
-                        CoachChipLabel(text: preset.title, symbol: preset.symbol, emphasised: true)
+                        Label(preset.title, systemImage: preset.symbol)
                     }
-                    .buttonStyle(TelosPressButtonStyle())
-                    .disabled(chrome.sending)
-                    .accessibilityLabel(Text("Analysis: \(preset.title)"))
                 }
             }
-            .padding(.vertical, 1)
+        } label: {
+            CoachChipLabel(text: String(localized: "Ideas"), symbol: "lightbulb")
         }
+        .disabled(chrome.sending)
     }
 
     private func sendAnalysis(_ preset: CoachAnalysisPreset) {
@@ -867,31 +916,10 @@ private struct CoachScreen: View, Equatable {
         Task { await coach.send(preset.title, wireText: preset.instruction) }
     }
 
-    /// K7: True when follow-up chips should show instead of the initial contextual chips —
-    /// i.e. the transcript is non-empty, the last message is from the assistant, and a reply
+    /// K7: True when the ideas menu should lead with follow-ups — i.e. the transcript is non-empty, the last message is from the assistant, and a reply
     /// is not currently in flight.
     private var showFollowUpChips: Bool {
         chrome.hasMessages && chrome.lastIsAssistant && !chrome.sending
-    }
-
-    /// K7: Follow-up suggestion chips shown after each assistant reply, so the user can dig
-    /// deeper without typing. Uses the static `AICoachEngine.followUpSuggestions` list.
-    private var followUpChips: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: TelosSpace.s) {
-                ForEach(AICoachEngine.followUpSuggestions, id: \.self) { prompt in
-                    Button {
-                        send(prompt)
-                    } label: {
-                        CoachChipLabel(text: prompt)
-                    }
-                    .buttonStyle(TelosPressButtonStyle())
-                    .disabled(chrome.sending)
-                    .accessibilityLabel("Follow-up prompt: \(prompt)")
-                }
-            }
-            .padding(.vertical, 1)
-        }
     }
 
     /// K12: A subtle token estimate shown below the composer when the draft is non-empty.
@@ -935,22 +963,6 @@ private struct CoachScreen: View, Equatable {
                                   lineWidth: composerFocused ? TelosStroke.focus : TelosStroke.line))
                 .onSubmit { send(draft) }
                 .accessibilityLabel("Question")
-                // iOS only: macOS has no software keyboard to dismiss, and `.keyboard` placement there
-                // would draw a bar for a keyboard that is never presented.
-                #if os(iOS)
-                .toolbar {
-                    ToolbarItemGroup(placement: .keyboard) {
-                        Spacer(minLength: 0)
-                        Button {
-                            composerFocused = false
-                        } label: {
-                            Label("Done", systemImage: "keyboard.chevron.compact.down")
-                                .labelStyle(.titleAndIcon)
-                        }
-                        .accessibilityLabel("Hide the keyboard")
-                    }
-                }
-                #endif
 
             // K4: on-device voice input (iOS only). macOS compiles this section out entirely.
             #if os(iOS)

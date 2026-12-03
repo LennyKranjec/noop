@@ -99,7 +99,13 @@ final class LevelLedger: @unchecked Sendable {
     /// night-to-night bed/wake drift 0.15 again (7-night means). What stays from epoch 4 is only what the
     /// owner asked for: no ceiling anywhere, focus = daytime calm, and meditation only as a deduction in its
     /// era. The whole history is walked again once, through the same path as epoch 4.
-    static let currentEpoch = 5
+    ///
+    /// 6 = HEART, VOLUME AND SLEEP CARRY THE LEVEL (owner, 2026-12). Heart 40, sleep 26, muscle 24, lungs 6,
+    /// focus 4. HRV is counted once (heart); sleep is length 0.35, regularity 0.35, deep + REM 0.30; muscle is
+    /// training load 0.65 and strength 0.35. Training load stays kilograms lifted; lungs gain a
+    /// small cardio load (minutes × zone, 1.8 % of the level). A strength score ends twelve weeks after the last session. The whole history is walked again
+    /// once, through the same path as epoch 4.
+    static let currentEpoch = 6
 
     /// IMPORTED HISTORY RE-OPENS THE LEDGER, ONCE (owner, 2026-09-30: "my Alphaprog data is imported and
     /// recognised, but the level says there is no lifting data"). A committed day never changes — so a
@@ -640,6 +646,7 @@ final class LevelLedger: @unchecked Sendable {
         i.respRate = FrozenLevel.finite(i.respRate)
         i.strengthIndex = FrozenLevel.finite(i.strengthIndex)
         i.chronicLoad = FrozenLevel.finite(i.chronicLoad)
+        i.cardioLoad = FrozenLevel.finite(i.cardioLoad)
         i.daytimeRmssd = FrozenLevel.finite(i.daytimeRmssd)
         // `meditationMissedDays` is an Int count and cannot be not-a-number.
         return i

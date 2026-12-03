@@ -30,16 +30,22 @@ final class LevelEngineTests: XCTestCase {
 
     // MARK: - the weights
 
-    func testTheWeightsSumToOneWithLungsUpAndFocusDown() {
+    func testTheWeightsSumToOneWithHeartLeading() {
         XCTAssertEqual(LevelPart.allCases.reduce(0) { $0 + $1.weight }, 1, accuracy: 1e-9)
-        XCTAssertEqual(LevelPart.lungs.weight, 0.12, accuracy: 1e-9)
-        XCTAssertEqual(LevelPart.focus.weight, 0.11, accuracy: 1e-9)
+        XCTAssertEqual(LevelPart.heart.weight, 0.40, accuracy: 1e-9)
+        XCTAssertEqual(LevelPart.sleep.weight, 0.26, accuracy: 1e-9)
+        XCTAssertEqual(LevelPart.muscle.weight, 0.24, accuracy: 1e-9)
+        XCTAssertEqual(LevelPart.lungs.weight, 0.06, accuracy: 1e-9)
+        XCTAssertEqual(LevelPart.focus.weight, 0.04, accuracy: 1e-9)
     }
 
     func testTheSharesInsideEveryPartSumToOne() {
         let s = LevelEngine.sleepShares
-        XCTAssertEqual(s.restorative + s.hrv + s.regularity, 1, accuracy: 1e-9)
+        XCTAssertEqual(s.restorative + s.duration + s.regularity, 1, accuracy: 1e-9)
         XCTAssertEqual(LevelEngine.heartShares.hrv + LevelEngine.heartShares.rhr, 1, accuracy: 1e-9)
+        let l = LevelEngine.lungsShares
+        XCTAssertEqual(l.vo2max + l.respRate + l.cardio, 1, accuracy: 1e-9)
+        XCTAssertEqual(LevelPart.lungs.weight * l.cardio, 0.018, accuracy: 1e-9, "cardio stays minimal")
         XCTAssertEqual(LevelEngine.focusShares.calm, 1, accuracy: 1e-9)
     }
 
@@ -47,9 +53,9 @@ final class LevelEngineTests: XCTestCase {
 
     private func atBest() -> LevelInputs {
         LevelInputs(
-            restorativeMin: 100, sleepHrv: 100, regularityMin: 0,
+            restorativeMin: 100, sleepHrv: 100, regularityMin: 0, sleepDurationRatio: 100,
             hrv: 100, rhr: 0, vo2max: 100, respRate: 0,
-            strengthIndex: 100, chronicLoad: 100,
+            strengthIndex: 100, chronicLoad: 100, cardioLoad: 100,
             daytimeRmssd: 100, steps: 10_000)
     }
 
@@ -77,20 +83,20 @@ final class LevelEngineTests: XCTestCase {
         high.daytimeRmssd = 220
         let b = try XCTUnwrap(LevelEngine.compute(inputs: high, baselines: allUnit))
         let muscle = try XCTUnwrap(b.components.first { $0.part == .muscle }?.score)
-        XCTAssertEqual(muscle, 0.6 * 100 + 0.4 * 400, accuracy: 1e-9, "the load term is not capped")
-        let sleepPart: Double = 0.30 * (0.60 * 180 + 0.25 * 100 + 0.15 * 100)
-        let heartPart: Double = 0.23 * (0.5 * 250 + 0.5 * 100)
-        let lungsPart: Double = 0.12 * 100
+        XCTAssertEqual(muscle, 0.35 * 100 + 0.65 * 400, accuracy: 1e-9, "the load term is not capped")
+        let sleepPart: Double = 0.26 * (0.30 * 180 + 0.35 * 100 + 0.35 * 100)
+        let heartPart: Double = 0.40 * (0.55 * 250 + 0.45 * 100)
+        let lungsPart: Double = 0.06 * 100
         let musclePart: Double = 0.24 * muscle
-        let focusPart: Double = 0.11 * 220
+        let focusPart: Double = 0.04 * 220
         let expected: Double = sleepPart + heartPart + lungsPart + musclePart + focusPart
         XCTAssertEqual(b.level, expected, accuracy: 1e-9)
         XCTAssertGreaterThan(b.level, 150)
     }
 
-    func testMuscleIsStrengthAndChronicLoadSixtyForty() {
+    func testMuscleIsMostlyTrainingLoad() {
         let m = LevelEngine.part(LevelEngine.muscleSubScores(LevelInputs(strengthIndex: 100, chronicLoad: 50), allUnit))
-        XCTAssertEqual(m ?? 0, 0.6 * 100 + 0.4 * 50, accuracy: 1e-9)
+        XCTAssertEqual(m ?? 0, 0.35 * 100 + 0.65 * 50, accuracy: 1e-9)
     }
 
     func testFocusIsDaytimeCalmAlone() {
@@ -104,29 +110,35 @@ final class LevelEngineTests: XCTestCase {
         XCTAssertEqual(s ?? 0, 75, accuracy: 1e-9)
     }
 
-    // MARK: - Epoch 5: the pre-2.0 sleep recipe (restorative 0.60, night HRV 0.25, regularity 0.15)
+    // MARK: - Epoch 6: sleep is length 0.35, regularity 0.35, deep + REM 0.30; HRV is counted in heart only
 
-    func testTheSleepPartIsRestorativeNightHrvAndRegularity() {
+    func testTheSleepPartIsLengthRegularityAndDeepRem() {
         let s = LevelEngine.part(LevelEngine.sleepSubScores(
-            LevelInputs(restorativeMin: 40, sleepHrv: 70, regularityMin: 20), allUnit))
+            LevelInputs(restorativeMin: 40, sleepHrv: 5, regularityMin: 20, sleepDurationRatio: 70), allUnit))
         // regularity is lower-is-better: 20 min on this scale scores 80.
-        XCTAssertEqual(s ?? 0, 0.60 * 40 + 0.25 * 70 + 0.15 * 80, accuracy: 1e-9)
+        XCTAssertEqual(s ?? 0, 0.30 * 40 + 0.35 * 70 + 0.35 * 80, accuracy: 1e-9)
     }
 
-    func testNightHrvMovesTheLevelAgain() throws {
+    func testNightHrvIsNotScoredTwice() throws {
         var low = atBest(); low.sleepHrv = 0
         var high = atBest(); high.sleepHrv = 200
         let a = try XCTUnwrap(LevelEngine.compute(inputs: low, baselines: allUnit))
         let b = try XCTUnwrap(LevelEngine.compute(inputs: high, baselines: allUnit))
-        XCTAssertGreaterThan(b.level, a.level)
+        XCTAssertEqual(a.level, b.level, accuracy: 1e-12)
     }
 
-    func testSleepDurationRatioIsNotScored() throws {
+    func testTooFewStepsNeverRaiseANegativeScore() {
+        XCTAssertEqual(LevelEngine.afterSteps(raw: 80, multiplier: 0.9), 72, accuracy: 1e-9)
+        XCTAssertEqual(LevelEngine.afterSteps(raw: -20, multiplier: 0.9), -22, accuracy: 1e-9)
+        XCTAssertEqual(LevelEngine.afterSteps(raw: -20, multiplier: 1), -20, accuracy: 1e-9)
+    }
+
+    func testLongerSleepRaisesTheLevel() throws {
         var a = atBest(); a.sleepDurationRatio = 0.5
         var b = atBest(); b.sleepDurationRatio = 1.5
         let la = try XCTUnwrap(LevelEngine.compute(inputs: a, baselines: allUnit))
         let lb = try XCTUnwrap(LevelEngine.compute(inputs: b, baselines: allUnit))
-        XCTAssertEqual(la.level, lb.level, accuracy: 1e-12)
+        XCTAssertGreaterThan(lb.level, la.level)
     }
 
     // MARK: - Meditation: a date-effective minimum, and a deduction only
@@ -195,9 +207,10 @@ final class LevelEngineTests: XCTestCase {
     /// Regression: day one of a fresh install — nothing but a sliver of the formula must not be a level.
     func testALevelBuiltFromAlmostNothingAbstainsInsteadOfScoringZero() {
         XCTAssertNil(LevelEngine.compute(inputs: LevelInputs(), baselines: allUnit))
-        // Focus alone is 11 % of the formula. That is not a level.
+        // Focus alone is 4 % of the formula. That is not a level.
         XCTAssertNil(LevelEngine.compute(inputs: LevelInputs(daytimeRmssd: 0), baselines: allUnit))
-        // Nor is sleep alone, at 30 %.
+        // Nor is heart alone, at 40 %, nor sleep alone, at 26 %.
+        XCTAssertNil(LevelEngine.compute(inputs: LevelInputs(hrv: 50, rhr: 50), baselines: allUnit))
         XCTAssertNil(LevelEngine.compute(inputs: LevelInputs(restorativeMin: 50), baselines: allUnit))
     }
 
@@ -206,7 +219,7 @@ final class LevelEngineTests: XCTestCase {
             inputs: LevelInputs(restorativeMin: 50, sleepHrv: 50, hrv: 50, rhr: 50), baselines: allUnit))
         XCTAssertEqual(b.coverage, LevelPart.sleep.weight + LevelPart.heart.weight, accuracy: 1e-9)
         XCTAssertGreaterThanOrEqual(b.coverage, LevelEngine.minCoverage)
-        XCTAssertEqual(b.coveragePercent, 53)
+        XCTAssertEqual(b.coveragePercent, 66)
         XCTAssertTrue(b.isPartialCoverage)
         let full = try XCTUnwrap(LevelEngine.compute(inputs: atBest(), baselines: allUnit))
         XCTAssertEqual(full.coveragePercent, 100)
@@ -225,10 +238,10 @@ final class LevelEngineTests: XCTestCase {
 
     func testTheDriverIsTheSubMetricWithTheMostRoom() {
         let inputs = LevelInputs(restorativeMin: 40, sleepHrv: 95, regularityMin: 5)
-        // restorative: (100 − 40) × 0.60 = 36 of room, the most in the part.
+        // restorative: (100 − 40) × 0.30 = 18 of room, the most in the part.
         XCTAssertEqual(LevelDrivers.driver(for: .sleep, inputs: inputs, baselines: allUnit), .restorativeSleep)
-        XCTAssertEqual(LevelDrivers.driver(for: .muscle, inputs: LevelInputs(strengthIndex: 40, chronicLoad: 90),
-                                           baselines: allUnit), .strength)
+        XCTAssertEqual(LevelDrivers.driver(for: .muscle, inputs: LevelInputs(strengthIndex: 90, chronicLoad: 40),
+                                           baselines: allUnit), .trainingLoad)
     }
 
     // MARK: - baselines

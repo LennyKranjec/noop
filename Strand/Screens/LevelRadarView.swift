@@ -309,6 +309,174 @@ struct LevelRadarView: View {
     }
 }
 
+// MARK: - The large pentagon on Home
+
+/// The web of the five parts as a shape, so opening it is a plain shape animation.
+private struct LevelWebShape: Shape {
+    /// Each part's reach from the centre, as a share of `radius` (already scaled).
+    let reach: [Double]
+    let radius: CGFloat
+    var reveal: Double
+
+    var animatableData: Double {
+        get { reveal }
+        set { reveal = newValue }
+    }
+
+    func path(in rect: CGRect) -> Path {
+        var path = Path()
+        let centre = CGPoint(x: rect.midX, y: rect.midY)
+        for i in reach.indices {
+            let p = radarVertex(centre: centre, radius: radius * CGFloat(reach[i] * reveal), index: i)
+            if i == 0 { path.move(to: p) } else { path.addLine(to: p) }
+        }
+        path.closeSubpath()
+        return path
+    }
+}
+
+/// The level strip's pentagon, large, where the orb used to be (owner, 2026-12-03).
+///
+/// THE SAME SHAPE AS THE STRIP'S, with everything that is not the shape left out: no plate, no spokes,
+/// no shadow, and NO NUMBER — Home prints the level beside it, and the owner asked not to see it twice. Two thin
+/// rings (half, and the wearer's own 100), the filled web, one dot and one symbol per part, and under each symbol how
+/// that part moved against the week before (`LevelPartTrend`). A part with no data is a hollow dot in the centre with
+/// a dimmed symbol, never a middle value, and has no trend.
+///
+/// Cost: static shapes; the web opens once per new level (0.9 s), then nothing moves.
+struct LevelPentagonHero: View {
+    let breakdown: LevelBreakdown?
+    /// The written level a week earlier, nil when there is none.
+    let weekAgo: LevelBreakdown?
+    /// The level shown is not today's yet: drawn fainter, like the number beside it.
+    let pending: Bool
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @ObservedObject private var motion = NoopMotionState.shared
+    @State private var reveal: Double = 0
+
+    private func score(_ part: LevelPart) -> Double? {
+        breakdown?.components.first { $0.part == part }?.score
+    }
+
+    var body: some View {
+        GeometryReader { geo in
+            let side = min(geo.size.width, geo.size.height)
+            // Leaves room outside the corners for a symbol with its trend under it.
+            let radius = side / 2 * 0.60
+            let scores = radarParts.map { score($0) }
+            // Past the wearer's own 100 the whole scale shrinks, rings included, so the web never reaches the symbols.
+            let divisor = max(1, scores.compactMap { $0 }.filter(\.isFinite).map { $0 / 100 }.max() ?? 0)
+            let reach = scores.map { max(0, ($0 ?? 0) / 100) / divisor }
+            let hasWeb = scores.contains { $0 != nil }
+            ZStack {
+                ring(side: radius * 2 / CGFloat(divisor), strong: true)
+                ring(side: radius / CGFloat(divisor), strong: false)
+                if hasWeb {
+                    LevelWebShape(reach: reach, radius: radius, reveal: reveal)
+                        .fill(LinearGradient(colors: [TelosColor.mint.opacity(0.34), TelosColor.mint.opacity(0.10)],
+                                             startPoint: .top, endPoint: .bottom))
+                    LevelWebShape(reach: reach, radius: radius, reveal: reveal)
+                        .stroke(TelosColor.mint, style: StrokeStyle(lineWidth: 2, lineJoin: .round))
+                }
+                ForEach(Array(radarParts.enumerated()), id: \.offset) { i, part in
+                    let measured = scores[i] != nil
+                    dot(levelPartTint(part), measured: measured)
+                        .offset(offset(i, radius * CGFloat(reach[i] * reveal)))
+                    label(part, measured: measured, symbol: min(max(side * 0.085, 12), 19))
+                        .offset(labelOffset(i, size: geo.size, radius: radius))
+                }
+                if weekAgo != nil {
+                    Text(verbatim: "zur Vorwoche")
+                        .font(.system(size: 10))
+                        .foregroundStyle(TelosColor.textTertiary)
+                        .frame(maxHeight: .infinity, alignment: .bottom)
+                }
+            }
+            .frame(width: geo.size.width, height: geo.size.height)
+            .opacity(pending ? 0.55 : 1)
+        }
+        .onAppear { open() }
+        .onChangeCompat(of: breakdown?.level) { _ in open() }
+    }
+
+    /// One part's symbol with its trend under it. Geometry-bound, so a fixed size.
+    private func label(_ part: LevelPart, measured: Bool, symbol: CGFloat) -> some View {
+        let before = weekAgo?.components.first { $0.part == part }?.score
+        let trend = LevelPartTrend.change(now: score(part), before: before)
+        return VStack(spacing: 3) {
+            Image(systemName: levelPartSymbol(part))
+                .font(.system(size: symbol, weight: .semibold))
+                .foregroundStyle(levelPartTint(part).opacity(measured ? 1 : 0.35))
+                .frame(height: symbol + 2)
+            HStack(spacing: 2) {
+                if let trend {
+                    Image(systemName: trend.value == 0 ? "arrow.right" : (trend.value > 0 ? "arrow.up" : "arrow.down"))
+                        .font(.system(size: 8, weight: .bold))
+                    Text(verbatim: trend.text)
+                        .font(.system(size: 11, weight: .semibold))
+                        .monospacedDigit()
+                }
+            }
+            .foregroundStyle(trendTint(trend))
+            .lineLimit(1)
+            .fixedSize()
+            .frame(width: Self.labelWidth, height: 13)
+        }
+    }
+
+    /// Wide enough for an arrow and "120 %".
+    private static let labelWidth: CGFloat = 48
+
+    private func trendTint(_ trend: LevelPartTrend?) -> Color {
+        guard let trend, trend.value != 0 else { return TelosColor.textTertiary }
+        return trend.value > 0 ? TelosColor.positive : TelosColor.critical
+    }
+
+    /// Where a part's label sits: beyond its corner, kept inside the frame.
+    private func labelOffset(_ index: Int, size: CGSize, radius: CGFloat) -> CGSize {
+        let p = offset(index, radius + 34)
+        let maxX = max(0, size.width / 2 - Self.labelWidth / 2)
+        let maxY = max(0, size.height / 2 - 20)
+        // The two side labels move up a little: on a narrow phone their trend would touch the corner's dot.
+        let lift: CGFloat = index == 1 || index == 4 ? 14 : 0
+        return CGSize(width: min(max(p.width, -maxX), maxX), height: min(max(p.height - lift, -maxY), maxY))
+    }
+
+    private func ring(side: CGFloat, strong: Bool) -> some View {
+        PentagonShape()
+            .stroke(strong ? TelosColor.lineStrong : TelosColor.line, lineWidth: 1)
+            .frame(width: side, height: side)
+    }
+
+    @ViewBuilder
+    private func dot(_ tint: Color, measured: Bool) -> some View {
+        if measured {
+            Circle().fill(tint).frame(width: 8, height: 8)
+        } else {
+            Circle().stroke(tint.opacity(0.6), lineWidth: 1).frame(width: 7, height: 7)
+        }
+    }
+
+    private func offset(_ index: Int, _ distance: CGFloat) -> CGSize {
+        let p = radarVertex(centre: .zero, radius: distance, index: index)
+        return CGSize(width: p.x, height: p.y)
+    }
+
+    private func open() {
+        guard breakdown?.level != nil else {
+            reveal = 0
+            return
+        }
+        if motion.poseStill(reduceMotion) {
+            reveal = 1
+            return
+        }
+        reveal = 0
+        withAnimation(.easeOut(duration: levelSlotSeconds)) { reveal = 1 }
+    }
+}
+
 /// The level numeral, animatable: SwiftUI interpolates `value` and the text shows the whole number under it.
 private struct LevelCountingNumeral: View, Animatable {
     var value: Double
@@ -360,13 +528,14 @@ func levelDriverLabel(_ driver: LevelDriver) -> LocalizedStringKey {
     case .restorativeSleep: return "deep + rem"
     case .sleepHrv: return "night hrv"
     case .sleepRegularity: return "regularity"
-    case .sleepDuration: return "sleep vs need"
+    case .sleepDuration: return "sleep length"
     case .hrv: return "hrv"
     case .rhr: return "rhr"
     case .vo2max: return "vo₂max"
     case .respRate: return "resp. rate"
     case .strength: return "strength"
     case .trainingLoad: return "training load"
+    case .cardio: return "cardio"
     case .daytimeCalm: return "calm"
     case .meditation: return "meditation"
     }

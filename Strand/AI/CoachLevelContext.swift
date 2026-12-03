@@ -89,7 +89,7 @@ enum CoachLevelContext {
         return s
     }
 
-    /// HOW THE LEVEL IS CALCULATED, from the engine's own constants (ledger epoch 4). Pure: no store read.
+    /// HOW THE LEVEL IS CALCULATED, from the engine's own constants (ledger epoch 6). Pure: no store read.
     static func recipe() -> String {
         func share(_ v: Double) -> String { String(format: "%.2f", v) }
         let sleep = LevelEngine.sleepShares
@@ -103,9 +103,9 @@ enum CoachLevelContext {
         s += "- Weights: " + LevelPart.allCases.map { "\($0.rawValue) \(Int(($0.weight * 100).rounded()))%" }
             .joined(separator: ", ") + ".\n"
         s += "- A LEVEL OF STATE: every physiological input is a 7-day mean, strength a 12-week best, training load a 42-day chronic figure — one bad day barely moves it.\n"
-        s += "- sleep = \(share(sleep.restorative)) × deep+REM minutes + \(share(sleep.hrv)) × night HRV + \(share(sleep.regularity)) × bed/wake regularity (how far bedtime and wake time moved against the night before; lower is better). 7-night means.\n"
-        s += "- heart = \(share(heart.hrv)) × HRV + \(share(heart.rhr)) × resting HR (lower is better).\n"
-        s += "- lungs = \(share(lungs.vo2max)) × VO2max (NOOP's own estimate: runs and walks — speed against heart-rate reserve — blended with the HUNT model from the weekly training days, minutes and zone-4–5 share) + \(share(lungs.respRate)) × respiratory rate (lower is better).\n"
+        s += "- sleep = \(share(sleep.duration)) × sleep length + \(share(sleep.restorative)) × deep+REM minutes + \(share(sleep.regularity)) × bed/wake regularity (how far bedtime and wake time moved against the night before; lower is better). 7-night means.\n"
+        s += "- heart = \(share(heart.hrv)) × HRV + \(share(heart.rhr)) × resting HR (lower is better). HRV counts here only.\n"
+        s += "- lungs = \(share(lungs.vo2max)) × VO2max (NOOP's own estimate: runs and walks — speed against heart-rate reserve — blended with the HUNT model from the weekly training days, minutes and zone-4–5 share) + \(share(lungs.cardio)) × cardio load (42-day minutes × heart-rate zone of cardio sessions; walking and lifting do not count) + \(share(lungs.respRate)) × respiratory rate (lower is better).\n"
         s += "- muscle = \(share(muscle.strength)) × strength (estimated-1RM index: each exercise's best e1RM over 12 weeks as a ratio of its own median) + \(share(muscle.load)) × chronic training load (42-day exponentially weighted volume, not capped: it measures training done, not adaptation).\n"
         s += "- focus = daytime calm only (RMSSD of still waking hours). Meditation adds nothing to focus.\n"
         s += "- steps (7-day average): below \(LevelEngine.stepsFloor) the level is multiplied down, linearly, by up to \(Int(LevelEngine.stepsMaxPenalty * 100))% at zero steps.\n"

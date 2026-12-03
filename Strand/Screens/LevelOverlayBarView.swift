@@ -321,6 +321,41 @@ private struct LeverRowView: View {
     }
 }
 
+/// How one part moved against the week before.
+///
+/// A WEEK, NOT YESTERDAY. Most inputs are 7-day means: two days in a row share six of their seven days, so against
+/// yesterday the muscle part moves by less than 3 % on three days out of four. A week apart the windows no longer
+/// overlap, and the figure says "this week against last week".
+///
+/// PERCENT ONLY OVER A REAL BASE. The score has no floor, so a percentage of a score near or below zero means
+/// nothing (5 to 10 would read "+100 %"). Below `percentBase` the change is given in score points instead.
+enum LevelPartTrend: Equatable {
+    case percent(Int)
+    case points(Int)
+
+    static let percentBase: Double = 20
+
+    static func change(now: Double?, before: Double?) -> LevelPartTrend? {
+        guard let now, let before, now.isFinite, before.isFinite else { return nil }
+        if before >= percentBase { return .percent(Int(((now - before) / before * 100).rounded())) }
+        return .points(Int((now - before).rounded()))
+    }
+
+    var value: Int {
+        switch self {
+        case .percent(let v), .points(let v): return v
+        }
+    }
+
+    /// "12 %" or "6 P" — the arrow beside it carries the sign.
+    var text: String {
+        switch self {
+        case .percent(let v): return "\(abs(v)) %"
+        case .points(let v): return "\(abs(v)) P"
+        }
+    }
+}
+
 /// The level now and at two earlier points, plus which metric is behind each part today.
 ///
 /// A view-layer mirror of the Android `LevelTrend`: the repository half that assembles it reads the
@@ -336,6 +371,8 @@ struct LevelTrendSnapshot {
     /// asks the question the wearer meant — am I above or below where I have been sitting.
     let threeDayMean: Double?
     let monthMean: Double?
+    /// The written level a week before the one shown, for the trend under each part on Home.
+    let weekAgo: LevelBreakdown?
     /// Yesterday's level, for the morning brief's arrow.
     let yesterdayLevel: Double?
     let drivers: [LevelPart: LevelDriver]
@@ -350,6 +387,7 @@ struct LevelTrendSnapshot {
         now: LevelBreakdown?,
         threeDaysAgo: LevelBreakdown?,
         monthAgo: LevelBreakdown?,
+        weekAgo: LevelBreakdown? = nil,
         threeDayMean: Double? = nil,
         monthMean: Double? = nil,
         yesterdayLevel: Double? = nil,
@@ -361,6 +399,7 @@ struct LevelTrendSnapshot {
         self.now = now
         self.threeDaysAgo = threeDaysAgo
         self.monthAgo = monthAgo
+        self.weekAgo = weekAgo
         self.threeDayMean = threeDayMean
         self.monthMean = monthMean
         self.drivers = drivers

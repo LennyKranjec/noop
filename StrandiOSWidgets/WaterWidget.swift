@@ -5,8 +5,9 @@ import StrandDesign
 
 // WaterWidget.swift — the day's water on the Home Screen, with + and − that work without the app.
 //
-// The level of water behind the figure IS the progress: it rises from the bottom of the tile as the day
-// fills towards its goal. The buttons run `AddWaterIntent` / `RemoveWaterIntent` in the widget's own
+// THE WINDOW OF THE DRINKING PLAN LEADS (`WaterPlan`): its times on top, what was drunk of it in litres below,
+// the day's total underneath. The timeline holds one entry per window start, so the tile moves to the next
+// window by itself. The level of water behind the figure is the window's own progress. The buttons run `AddWaterIntent` / `RemoveWaterIntent` in the widget's own
 // process, which queue the change for the app (see `WaterWidgetStore`) and redraw at once.
 
 struct WaterEntry: TimelineEntry {
@@ -23,7 +24,8 @@ struct WaterProvider: TimelineProvider {
         snap.waterEnabled = true
         snap.waterDay = WidgetSnapshot.dayKey()
         snap.waterMl = 1250
-        snap.waterGoalMl = 2800
+        snap.waterGoalMl = WaterPlan.dayTargetMl
+        snap.waterWindowMl = [500, 500, 250, 0, 0, 0]
         return WaterEntry(date: Date(), snapshot: snap, tracking: .on)
     }
 
@@ -39,12 +41,14 @@ struct WaterProvider: TimelineProvider {
     }
 
     func getTimeline(in context: Context, completion: @escaping (Timeline<WaterEntry>) -> Void) {
-        // Midnight is the one moment the tile must change on its own: the day's glass empties.
+        // Midnight empties the day's glass; the window starts below move the plan on.
         let now = Date()
         let midnight = Calendar.current.nextDate(after: now, matching: DateComponents(hour: 0, minute: 0),
                                                  matchingPolicy: .nextTime) ?? now.addingTimeInterval(3600)
         let next = min(midnight, now.addingTimeInterval(30 * 60))
-        completion(Timeline(entries: [entry(at: now)], policy: .after(next)))
+        // One entry per window still ahead, so the tile changes window on the minute without the app.
+        let dates = [now] + WaterPlan.upcomingStarts(after: now)
+        completion(Timeline(entries: dates.map { entry(at: $0) }, policy: .after(next)))
     }
 }
 
@@ -58,7 +62,10 @@ struct WaterWidgetView: View {
     private var enabled: Bool { tracking == .on }
     private var ml: Int { WaterWidgetStore.shownMl(snapshot: entry.snapshot, now: entry.date) }
     private var goal: Int { max(1, entry.snapshot?.waterGoalMl ?? 2500) }
-    private var fraction: Double { min(1, Double(ml) / Double(goal)) }
+    private var slotIndex: Int { WaterPlan.index(at: entry.date) }
+    private var slot: WaterSlot { WaterPlan.slots[slotIndex] }
+    private var slotMl: Int { WaterWidgetStore.shownWindowMl(slotIndex, snapshot: entry.snapshot, now: entry.date) }
+    private var fraction: Double { WaterPlan.fraction(slotMl, of: slot) }
 
     /// Water's hue: the Telos luminous `teal` (the reference palette's cyan). A token, so light mode gets
     /// its deepened pair and every sheet below derives from this one colour.
@@ -70,15 +77,14 @@ struct WaterWidgetView: View {
                 Image(systemName: "drop.fill")
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(water)
-                Text("Water")
+                Text(verbatim: enabled ? slot.label : "Water")
                     .font(TelosType.scale)
-                    .tracking(TelosType.Tracking.scale)
-                    .textCase(.uppercase)
-                    .foregroundStyle(TelosColor.textSecondary)
+                    .foregroundStyle(TelosColor.textPrimary)
+                    .lineLimit(1)
             }
             Spacer(minLength: 0)
             if enabled {
-                Text(litres(ml))
+                Text(verbatim: WaterPlan.litres(slotMl))
                     .font(TelosType.numeralM)
                     .tracking(TelosType.Tracking.numeralM)
                     .foregroundStyle(TelosColor.textPrimary)
@@ -88,9 +94,14 @@ struct WaterWidgetView: View {
                     // value change, §7.1). Cost: a system text transition between two timeline renders;
                     // zero while idle.
                     .contentTransition(.numericText())
-                Text("of \(litres(goal))")
+                Text(verbatim: (slot.isLimit ? "von max. " : "von ") + WaterPlan.litres(slot.targetMl))
+                    .font(TelosType.scaleNumber)
+                    .foregroundStyle(slot.isLimit && slotMl > slot.targetMl ? TelosColor.warning : TelosColor.textSecondary)
+                Text(verbatim: "Heute \(WaterPlan.litres(ml, unit: false)) / \(WaterPlan.litres(goal))")
                     .font(TelosType.scaleNumber)
                     .foregroundStyle(TelosColor.textSecondary)
+                    .minimumScaleFactor(0.8)
+                    .lineLimit(1)
                 Spacer(minLength: 0)
                 HStack(spacing: 10) {
                     Button(intent: RemoveWaterIntent()) {
@@ -136,10 +147,6 @@ struct WaterWidgetView: View {
             .frame(height: 34)
             .background(TelosColor.glassFill, in: Capsule())
             .overlay(Capsule().strokeBorder(water.opacity(0.6), lineWidth: 1))
-    }
-
-    private func litres(_ value: Int) -> String {
-        String(format: "%.2f L", Double(value) / 1000)
     }
 
     /// The water itself — the Today tile's own: three sheets, lit at the surface and dark at the floor,
@@ -233,7 +240,7 @@ struct WaterWidget: Widget {
             view.containerBackground(for: .widget) { view.background }
         }
         .configurationDisplayName("Water")
-        .description("Today's water against your goal, with a glass in or out at a tap.")
+        .description("What to drink now, from your drinking plan, with a glass in or out at a tap.")
         .supportedFamilies([.systemSmall])
     }
 }

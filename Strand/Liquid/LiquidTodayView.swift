@@ -745,10 +745,8 @@ struct LiquidTodayView: View {
                     .minimumScaleFactor(0.7)
                     .accessibilityHidden(true)
             }
-            // LEVEL · orb · quest ring. The orb reads the Level from the level model and the day's slow
-            // figures from `orbFeed` (decision 18: size/density ← Level, colours ← part shares, turbulence
-            // ← stress, pulse ← resting HR, glow ← today's Charge, orbit speed ← Effort ÷ target).
-            HomeLevelOrbRow(feed: orbFeed, repo: repo, refreshTick: repo.refreshSeq,
+            // LEVEL with the quest ring under it · the pentagon of the five parts.
+            HomeLevelOrbRow(repo: repo, refreshTick: repo.refreshSeq,
                             onOpenLevel: { showLevelTimeline = true })
             // "☼ Today · date | temperature | humidity". The day segment is the day picker (the old
             // title's calendar); the room figures come from the bedroom sensor, else the outdoor forecast.
@@ -809,22 +807,6 @@ struct LiquidTodayView: View {
     private var pillDateText: String {
         selectedLogicalDay.formatted(
             .dateTime.weekday(.abbreviated).month(.abbreviated).day().locale(AppLanguage.activeLocale))
-    }
-
-    /// The orb's per-day feed. TODAY ONLY for the day-bound channels (the orb is about now); the resting
-    /// heart rate is the slow signal the pulse needs (today's row, else the last night that recorded one).
-    private var orbFeed: HomeOrbFeed {
-        let isToday = selectedDayOffset == 0
-        let rhr = (displayDay?.restingHr ?? restingHrDay?.restingHr).map(Double.init)
-        // Today's Charge only when MEASURED today: WHOOP's own row for today, the app's own score, or
-        // today's merged row — never the carried cloud day.
-        let chargeToday: Double? = isToday ? (whoopChargeToday ?? noopCharge ?? displayDay?.recovery) : nil
-        return HomeOrbFeed(stress: isToday ? stress : nil,
-                           restingHeartRate: rhr,
-                           chargeToday: chargeToday,
-                           effortRatio: isToday
-                               ? HomeHeroMapping.effortRatio(effort: heroEffort, target: effortTarget100)
-                               : nil)
     }
 
     /// Today's Effort target (the top of the band this morning's Charge suggests) on the 0–100 axis.
