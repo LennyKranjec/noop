@@ -1029,6 +1029,7 @@ struct RootTabView: View {
                     MoreRow("Smart Lights", "lightbulb.2.fill", .smartLights)
                     MoreRow("Live", "waveform.path.ecg", .live)
                     MoreRow("Workouts", "figure.run", .workouts)
+                    MoreRow("VO₂max-Test", "figure.walk", .treadmillTest)
                     // Telos Lift's plan editor (decision 16). A SHEET, not a push: the editor owns its own
                     // NavigationStack.
                     MoreSheetRow("Lift plan", "dumbbell.fill") { showLiftPlan = true }
@@ -1186,7 +1187,7 @@ extension EnvironmentValues {
 private enum MoreDestination: Hashable {
     case insightsHub, intelligence, coach, insights, explore, compare
     case goals, lookAhead, habits
-    case live, workouts, health, labBook, sleep, stress, breathe, intervals, rhythm
+    case live, workouts, treadmillTest, health, labBook, sleep, stress, breathe, intervals, rhythm
     case routines, bedroom, dreamJournal, smartLights
     case fusedRecord, appleHealth, miBand, dataSources, backupSync, shortcutsExport, noopLimitations
     case alarms, automations, strapCues, testCentre, siriShortcuts, powerSaving, settings
@@ -1207,6 +1208,7 @@ private enum MoreDestination: Hashable {
         case .compare:         CompareView()
         case .live:            LiveView()
         case .workouts:        WorkoutsView()
+        case .treadmillTest:   TreadmillTestView()
         case .health:          HealthView()
         case .labBook:         LabBookView()
         // Sleep handed its tab slot to Focus, so it needs a row here — a screen this central must not

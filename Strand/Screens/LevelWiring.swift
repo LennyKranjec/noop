@@ -156,23 +156,22 @@ enum LevelWiring {
         // WALKED OVER THE TRAINING DAYS, not over the window. The sum is the same — every day in the
         // window without a session contributes nothing — but a wearer has tens of sessions in half a
         // year, not a hundred and eighty days of them.
-        guard let base = date(from: key, calendar: calendar),
-              let floor = calendar.date(byAdding: .day, value: -(chronicLookbackDays - 1), to: base)
-        else { return nil }
-        let floorKey = self.key(from: floor, calendar: calendar)
+        guard let base = dayNumber(key) else { return nil }
         // THE EXISTENCE CHECK IS THE WINDOW'S, not the whole log's. It used to ask whether anything had
         // ever been lifted on or before the day while the sum below read only the last 180 — so a wearer
         // whose entire lifting history sat outside the window got a chronic load of exactly 0.0 rather
         // than no reading, and 0 is a SCORED value: it went in as the worst training load the baseline
         // has ever seen. `strength()` below already scopes its guard to its own window; this now matches.
-        guard byDay.keys.contains(where: { $0 <= key && $0 >= floorKey }) else { return nil }
+        var found = false
         var total = 0.0
-        for (day, load) in byDay where day <= key && day >= floorKey {
-            guard let d = date(from: day, calendar: calendar),
-                  let k = calendar.dateComponents([.day], from: d, to: base).day, k >= 0 else { continue }
+        for (day, load) in byDay {
+            guard let number = dayNumber(day) else { continue }
+            let k = base - number
+            guard k >= 0, k < chronicLookbackDays else { continue }
+            found = true
             total += load * gain * exp(-Double(k) / tau)
         }
-        return total
+        return found ? total : nil
     }
 
     /// Whether a sport counts as cardio. Walking does not (steps already cover it) and neither does lifting.
@@ -361,6 +360,22 @@ enum LevelWiring {
         inputs.cardioLoad = previous.cardioLoad
         inputs.strengthIndex = previous.strengthIndex
         return inputs
+    }
+
+    /// A `yyyy-MM-dd` key as a whole day number, by arithmetic alone (Howard Hinnant's days-from-civil).
+    ///
+    /// PERF: the chronic loads ask for the distance between two days for every training day of every day scored:
+    /// hundreds of thousands of calendar calls on the main actor when the whole history is walked. Two numbers and a
+    /// subtraction give the same distance.
+    static func dayNumber(_ key: String) -> Int? {
+        let parts = key.split(separator: "-", omittingEmptySubsequences: false)
+        guard parts.count == 3, let y0 = Int(parts[0]), let m = Int(parts[1]), let d = Int(parts[2]),
+              (1...12).contains(m), (1...31).contains(d) else { return nil }
+        let y = m <= 2 ? y0 - 1 : y0
+        let era = (y >= 0 ? y : y - 399) / 400
+        let yoe = y - era * 400
+        let doy = (153 * (m + (m > 2 ? -3 : 9)) + 2) / 5 + d - 1
+        return era * 146_097 + yoe * 365 + yoe / 4 - yoe / 100 + doy
     }
 
     /// `yyyy-MM-dd`, in the calendar's own zone, matching every other day key in the app.

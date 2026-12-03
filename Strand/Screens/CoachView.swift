@@ -478,9 +478,6 @@ private struct CoachScreen: View, Equatable {
                 }
                 .foregroundStyle(TelosColor.textSecondary)
                 .padding(.horizontal, TelosSpace.m)
-                .frame(minHeight: 28)
-                .background(TelosColor.surfaceInset, in: Capsule(style: .continuous))
-                .overlay(Capsule(style: .continuous).strokeBorder(TelosColor.line, lineWidth: TelosStroke.line))
                 .frame(minHeight: 36)
                 .contentShape(Rectangle())
             }
@@ -1174,10 +1171,6 @@ private struct CoachTranscriptList: View {
                 .foregroundStyle(TelosColor.textSecondary)
             Spacer(minLength: 0)
         }
-        .padding(.leading, TelosSpace.m)
-        .overlay(alignment: .leading) {
-            Rectangle().fill(StrandPalette.accent).frame(width: TelosStroke.data)
-        }
         .accessibilityLabel("Coach is thinking")
     }
 
@@ -1212,7 +1205,7 @@ private struct CoachMessageRow: View {
     }
 }
 
-/// The wearer's message: right-aligned on a `surfaceInset` bubble, radius 16, verbatim text (typed `*`
+/// The wearer's message: right-aligned on a `surfaceInset` bubble without a border, radius 18, verbatim text (typed `*`
 /// or `#` never turn into formatting).
 private struct UserBubble: View {
     let text: String
@@ -1228,9 +1221,7 @@ private struct UserBubble: View {
                 .padding(.horizontal, TelosSpace.m)
                 .padding(.vertical, 10)
                 .background(TelosColor.surfaceInset,
-                            in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    .strokeBorder(TelosColor.line, lineWidth: TelosStroke.line))
+                            in: RoundedRectangle(cornerRadius: 18, style: .continuous))
                 .frame(maxWidth: 520, alignment: .trailing)
         }
         .accessibilityElement(children: .combine)
@@ -1238,7 +1229,7 @@ private struct UserBubble: View {
     }
 }
 
-/// One assistant reply: full width on the canvas with a 2 pt accent leading rail (§6.9), Markdown in the
+/// One assistant reply: plain text, full width on the canvas, no rail and no bubble (owner: simpler). Markdown in the
 /// V2 theme. `Equatable` on its text so an unchanged reply is never re-laid-out.
 private struct AssistantBubble: View, Equatable {
     let text: String
@@ -1253,14 +1244,7 @@ private struct AssistantBubble: View, Equatable {
             .markdownTheme(.strand)
             .textSelection(.enabled)
             .fixedSize(horizontal: false, vertical: true)
-            .padding(.leading, TelosSpace.m)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .overlay(alignment: .leading) {
-                Rectangle()
-                    .fill(StrandPalette.accent)
-                    .frame(width: TelosStroke.data)
-                    .accessibilityHidden(true)
-            }
             // K8: Copy / Share / Save context menu on assistant replies.
             .contextMenu {
                 Button {

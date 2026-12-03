@@ -192,7 +192,8 @@ struct QuestPopupView: View {
     /// judged on its data and costs XP (`QuestPenaltyRules`) — a stated price, not an implied threat.
     private var deadline: some View {
         VStack(spacing: TelosSpace.xs) {
-            Text("The window closes when the clock does. Accept it and miss it, and it costs XP.")
+            Text(QuestXP.shown ? "The window closes when the clock does. Accept it and miss it, and it costs XP."
+                 : "The window closes when the clock does.")
                 .font(TelosType.footnote)
                 .foregroundStyle(TelosColor.textSecondary)
                 .multilineTextAlignment(.center)
@@ -319,9 +320,10 @@ struct QuestFailedPopupView: View {
     /// The figure in the corner: the price once judged, "PENDING" while the data is awaited, and "+0 XP"
     /// only for a quest nothing can judge (no goal).
     private var costText: String {
+        if judgement != nil, !QuestXP.shown { return "MISSED" }
         if let judgement { return judgement.costText.uppercased() }
         if pending { return "PENDING" }
-        return "+0 XP"
+        return QuestXP.shown ? "+0 XP" : "MISSED"
     }
 
     private var quest: Quest { failure.quest }
@@ -624,6 +626,7 @@ struct QuestCompletedPopupView: View {
     /// What the completion pays. A make-up quest pays back its share of the penalty it was owed for —
     /// that is what the ledger credits (`QuestLedger.credit`), so that is what the card says.
     private var xpText: String {
+        guard QuestXP.shown else { return "DONE" }
         if QuestDebt.isDebtQuest(quest.id), let debt = QuestPenaltyStore.shared.debt(for: quest.id) {
             return "+\(debt.restoreXp) XP BACK"
         }

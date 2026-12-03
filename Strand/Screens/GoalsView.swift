@@ -6,9 +6,10 @@ import StrandDesign
 //
 // WHAT THE WEARER SEES:
 //   * a month grid (Monday first) with each goal as a glowing dated marker on its target day, coloured by
-//     its verdict; the selected goal's span from today to its date is lit on the grid, and its projection
-//     band from Look ahead is drawn under the grid between today and the date (with the target marked);
-//   * each goal as a card: target and date, the verdict as a chip — on track / ambitious but plausible /
+//     its verdict; the selected goal's span from today to its date is lit on the grid, so its
+//     span is on the grid;
+//   * each goal as a card with its OWN chart (`GoalPathView`): history, trend with its standard deviation, projection
+//     and the way to the goal, on an axis that ends at the goal's date; plus target and date, the verdict as a chip — on track / ambitious but plausible /
 //     unrealistic at this date (with a realistic date or value) / can't judge yet — and ALWAYS the numbers
 //     behind it (current, target, required weekly change, projected range at the date, the plausible rate
 //     and its basis);
@@ -38,9 +39,6 @@ struct GoalsView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: TelosSpace.cardGap) {
                 calendar(assessments)
-                if let sel = assessments.first(where: { $0.goal.id == selectedId }) ?? assessments.first {
-                    selectedBand(sel)
-                }
                 HStack(alignment: .center) {
                     SectionHeader("Goals", overline: "Targets on dates")
                     Spacer()
@@ -62,7 +60,7 @@ struct GoalsView: View {
                     }
                 }
                 ForEach(assessments, id: \.goal.id) { a in
-                    GoalCard(assessment: a, selected: a.goal.id == (selectedId ?? assessments.first?.goal.id),
+                    GoalCard(assessment: a, source: source, today: today, selected: a.goal.id == (selectedId ?? assessments.first?.goal.id),
                              onSelect: { selectedId = a.goal.id },
                              onEdit: { editing = GoalEditorTarget(goal: a.goal) },
                              onArchive: { store.archive(id: a.goal.id) })
@@ -183,38 +181,16 @@ struct GoalsView: View {
             }
         )
         .contentShape(Rectangle())
-        .onTapGesture { if let g = goals.first { selectedId = g.goal.id } }
+        .onTapGesture {
+            // Several goals on one day: each tap moves to the next.
+            guard !goals.isEmpty else { return }
+            let i = goals.firstIndex { $0.goal.id == selectedId }.map { ($0 + 1) % goals.count } ?? 0
+            selectedId = goals[i].goal.id
+        }
         .accessibilityElement(children: .combine)
         .accessibilityLabel(Text(goals.isEmpty ? day : day + ", " + goals.map { $0.goal.metric.displayName + " " + $0.verdict.title }.joined(separator: ", ")))
     }
 
-    // MARK: Selected goal's band
-
-    @ViewBuilder
-    private func selectedBand(_ a: GoalAssessment) -> some View {
-        let m = a.goal.metric
-        StrandCard(tint: LookAheadStyle.tint(m)) {
-            VStack(alignment: .leading, spacing: TelosSpace.s) {
-                PGOverline(verbatim: m.displayName, ink: TelosColor.textSecondary)
-                Text(verbatim: "→ \(m.formatWithUnit(a.goal.target)) · \(a.goal.targetDate)")
-                    .font(TelosType.numeralS)
-                    .foregroundStyle(TelosColor.textPrimary)
-                if let p = source.trend(m).projection {
-                    let weeks = ProjectionEngine.weeksBetween(p.currentWeek, a.goal.targetDate)
-                    let upTo = p.bands.filter { Double($0.weeksAhead) <= (weeks ?? 0) + 1 }
-                    ProjectionBandChart(metric: m, currentWeek: p.currentWeek, history: p.window,
-                                        trend: upTo.isEmpty ? p.bands : upTo, plan: [],
-                                        targetWeeksAhead: weeks, targetValue: a.goal.target,
-                                        historyTint: LookAheadStyle.tint(m))
-                    if a.projectedAtDate == nil {
-                        AbsentValue(verbatimReason: a.noBandReason ?? "no projection at the date")
-                    }
-                } else {
-                    AbsentValue(verbatimReason: source.trend(m).abstention?.text ?? "No projection")
-                }
-            }
-        }
-    }
 }
 
 // MARK: - One goal
@@ -222,6 +198,8 @@ struct GoalsView: View {
 @MainActor
 struct GoalCard: View {
     let assessment: GoalAssessment
+    let source: ProjectionSource
+    let today: String
     let selected: Bool
     let onSelect: () -> Void
     let onEdit: () -> Void
@@ -245,6 +223,7 @@ struct GoalCard: View {
                     .font(TelosType.scaleNumber)
                     .foregroundStyle(TelosColor.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
+                GoalPathView(assessment: a, source: source, today: today, showsTitle: false)
                 Text(a.verdictLine)
                     .font(TelosType.subhead)
                     .foregroundStyle(TelosColor.textPrimary)

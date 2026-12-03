@@ -1,0 +1,211 @@
+import SwiftUI
+import StrandAnalytics
+import StrandDesign
+
+// GoalPathView.swift — the way from today to ONE goal: where the figure is now, how it has moved, its trend with the
+// standard deviation around it, the projection, and the distance left. Every goal gets its own, on the Goals screen
+// and in the Level sheet, so no goal is only a line of text.
+//
+// THE TIME AXIS ENDS AT THE GOAL. It runs from the first weekly value to the goal's date, whatever the projection's
+// own horizon is. Where the projection stops being informative it simply ends; the goal is still drawn.
+//
+// NOTHING IS COMPUTED HERE. The weekly values, the fit and the bands come from `ProjectionSource`, the distance from
+// `GoalAssessment`. Cost: one static Canvas, redrawn when its inputs change.
+
+/// The figures a goal's chart is drawn from. Pure, so the axis and the distance are testable.
+struct GoalPath: Equatable {
+    /// Weekly values as (weeks relative to now, value), oldest first.
+    let points: [CGPoint]
+    let now: Double?
+    let target: Double
+    /// Weeks from now to the goal's date, never below 0.
+    let targetWeeks: Double
+
+    init(history: [WeeklyValue], currentWeek: String, now: Double?, target: Double, targetDate: String, today: String) {
+        points = history.compactMap { w in
+            guard w.value.isFinite, let x = ProjectionEngine.weeksAhead(of: w.weekStart, currentWeek: currentWeek)
+            else { return nil }
+            return CGPoint(x: Double(x), y: w.value)
+        }
+        .sorted { $0.x < $1.x }
+        self.now = now
+        self.target = target
+        targetWeeks = max(0, ProjectionEngine.weeksBetween(today, targetDate) ?? 0)
+    }
+
+    /// Signed distance from now to the goal, nil without a current reading.
+    var distance: Double? { now.map { target - $0 } }
+
+    /// The time axis, in weeks relative to now: from the oldest value to the goal.
+    var xRange: ClosedRange<Double> {
+        let lo = min(points.first.map { Double($0.x) } ?? -1, -1)
+        return lo...max(targetWeeks, 1)
+    }
+}
+
+struct GoalPathView: View {
+    let assessment: GoalAssessment
+    @ObservedObject var source: ProjectionSource
+    let today: String
+    var showsTitle = true
+
+    var body: some View {
+        let m = assessment.goal.metric
+        let trend = source.trend(m)
+        let projection = trend.projection
+        let week = projection?.currentWeek ?? ProjectionEngine.monday(of: today) ?? today
+        let path = GoalPath(history: Array((source.weekly[m.id] ?? []).suffix(12)), currentWeek: week,
+                            now: assessment.current ?? source.current(m)?.value,
+                            target: assessment.goal.target, targetDate: assessment.goal.targetDate, today: today)
+        VStack(alignment: .leading, spacing: TelosSpace.s) {
+            if showsTitle {
+                HStack(alignment: .firstTextBaseline, spacing: TelosSpace.s) {
+                    Text(m.displayName)
+                        .font(TelosType.subhead.weight(.semibold))
+                        .foregroundStyle(TelosColor.textPrimary)
+                    Spacer(minLength: TelosSpace.s)
+                    Text(verbatim: assessment.goal.targetDate)
+                        .font(TelosType.scaleNumber)
+                        .foregroundStyle(TelosColor.textTertiary)
+                }
+            }
+            HStack(spacing: TelosSpace.s) {
+                figure("Heute", path.now.map { m.formatWithUnit($0) } ?? TelosType.absent)
+                figure("Ziel", m.formatWithUnit(path.target))
+                figure("Abstand", path.distance.map { ($0 >= 0 ? "+" : "−") + m.formatWithUnit(abs($0)) } ?? TelosType.absent)
+                figure("Noch", "\(Int(path.targetWeeks.rounded(.up))) Wo.")
+            }
+            GoalPathChart(metric: m, path: path, fit: projection?.fit, bands: projection?.bands ?? [],
+                          tint: LookAheadStyle.tint(m))
+                .frame(height: 132)
+            if let fit = projection?.fit {
+                Text(verbatim: "Trend \(fit.significant ? (fit.slopePerWeek >= 0 ? "+" : "−") + m.formatWithUnit(abs(fit.slopePerWeek)) + " pro Woche" : "nicht eindeutig") · Standardabweichung ±\(m.formatWithUnit(fit.sigma))")
+                    .font(TelosType.caption)
+                    .foregroundStyle(TelosColor.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else if let reason = trend.abstention?.text {
+                Text(verbatim: reason)
+                    .font(TelosType.caption)
+                    .foregroundStyle(TelosColor.textTertiary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .accessibilityElement(children: .combine)
+    }
+
+    private func figure(_ label: String, _ value: String) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(verbatim: label)
+                .font(TelosType.caption)
+                .foregroundStyle(TelosColor.textTertiary)
+            Text(verbatim: value)
+                .font(TelosType.numeralXS)
+                .foregroundStyle(TelosColor.textPrimary)
+                .lineLimit(1)
+                .minimumScaleFactor(0.6)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+/// History, trend ± standard deviation, projection and goal on one axis that ends at the goal.
+private struct GoalPathChart: View {
+    let metric: ProjectionMetricID
+    let path: GoalPath
+    let fit: TrendFit?
+    let bands: [ProjectionBand]
+    let tint: Color
+
+    var body: some View {
+        Canvas { ctx, size in draw(&ctx, size) }
+    }
+
+    private func line(_ f: TrendFit, _ x: Double) -> Double {
+        f.significant ? f.interceptAtCurrentWeek + f.slopePerWeek * x : f.flatLevel
+    }
+
+    private func draw(_ ctx: inout GraphicsContext, _ size: CGSize) {
+        let xr = path.xRange
+        let shown = bands.filter { Double($0.weeksAhead) <= xr.upperBound }.sorted { $0.weeksAhead < $1.weeksAhead }
+        var ys: [Double] = path.points.map { Double($0.y) } + [path.target]
+        if let now = path.now { ys.append(now) }
+        for b in shown { ys += [b.low, b.high] }
+        if let f = fit {
+            for x in [xr.lowerBound, 0] { ys += [line(f, x) - f.sigma, line(f, x) + f.sigma] }
+        }
+        guard let lo = ys.min(), let hi = ys.max() else { return }
+        let pad = max((hi - lo) * 0.12, 1e-6)
+        let yMin = lo - pad, yMax = hi + pad
+        let plotH = size.height - 14
+        func px(_ x: Double) -> CGFloat { CGFloat((x - xr.lowerBound) / (xr.upperBound - xr.lowerBound)) * (size.width - 8) + 2 }
+        func py(_ y: Double) -> CGFloat { plotH - CGFloat((y - yMin) / (yMax - yMin)) * plotH }
+
+        // The goal's level across the whole width, and the two dates on the axis.
+        var goal = Path()
+        goal.move(to: CGPoint(x: 0, y: py(path.target)))
+        goal.addLine(to: CGPoint(x: size.width, y: py(path.target)))
+        ctx.stroke(goal, with: .color(TelosColor.mint.opacity(0.5)), style: StrokeStyle(lineWidth: 1, dash: [4, 4]))
+        var now = Path()
+        now.move(to: CGPoint(x: px(0), y: 0))
+        now.addLine(to: CGPoint(x: px(0), y: plotH))
+        ctx.stroke(now, with: .color(TelosColor.lineStrong), lineWidth: 1)
+        let axis = { (text: String, x: CGFloat, anchor: UnitPoint) in
+            ctx.draw(Text(verbatim: text).font(TelosType.scaleNumber).foregroundColor(TelosColor.textTertiary),
+                     at: CGPoint(x: x, y: size.height), anchor: anchor)
+        }
+        axis("heute", px(0), px(0) > size.width - 60 ? .bottomTrailing : .bottom)
+        if px(xr.upperBound) - px(0) > 70 { axis("Ziel", size.width, .bottomTrailing) }
+
+        // The past: the trend line with one standard deviation either side.
+        if let f = fit {
+            let x0 = xr.lowerBound
+            var area = Path()
+            area.move(to: CGPoint(x: px(x0), y: py(line(f, x0) + f.sigma)))
+            area.addLine(to: CGPoint(x: px(0), y: py(line(f, 0) + f.sigma)))
+            area.addLine(to: CGPoint(x: px(0), y: py(line(f, 0) - f.sigma)))
+            area.addLine(to: CGPoint(x: px(x0), y: py(line(f, x0) - f.sigma)))
+            area.closeSubpath()
+            ctx.fill(area, with: .color(tint.opacity(0.14)))
+            var l = Path()
+            l.move(to: CGPoint(x: px(x0), y: py(line(f, x0))))
+            l.addLine(to: CGPoint(x: px(0), y: py(line(f, 0))))
+            ctx.stroke(l, with: .color(tint), lineWidth: 1.5)
+        }
+        // The future, as far as the projection carries.
+        if !shown.isEmpty {
+            let start = fit.map { line($0, 0) } ?? path.now ?? shown[0].center
+            var area = Path()
+            area.move(to: CGPoint(x: px(0), y: py(start)))
+            for b in shown { area.addLine(to: CGPoint(x: px(Double(b.weeksAhead)), y: py(b.high))) }
+            for b in shown.reversed() { area.addLine(to: CGPoint(x: px(Double(b.weeksAhead)), y: py(b.low))) }
+            area.closeSubpath()
+            ctx.fill(area, with: .color(LookAheadStyle.trend.opacity(0.18)))
+            var centre = Path()
+            centre.move(to: CGPoint(x: px(0), y: py(start)))
+            for b in shown { centre.addLine(to: CGPoint(x: px(Double(b.weeksAhead)), y: py(b.center))) }
+            ctx.stroke(centre, with: .color(LookAheadStyle.trend), style: StrokeStyle(lineWidth: 1.5, dash: [5, 3]))
+        }
+        for p in path.points {
+            let c = CGPoint(x: px(Double(p.x)), y: py(Double(p.y)))
+            ctx.fill(Path(ellipseIn: CGRect(x: c.x - 2, y: c.y - 2, width: 4, height: 4)), with: .color(tint))
+        }
+        // Where the wearer is now, and the straight way to the goal.
+        let end = CGPoint(x: px(path.targetWeeks), y: py(path.target))
+        if let value = path.now {
+            let c = CGPoint(x: px(0), y: py(value))
+            var way = Path()
+            way.move(to: c)
+            way.addLine(to: end)
+            ctx.stroke(way, with: .color(TelosColor.mint), style: StrokeStyle(lineWidth: 1, dash: [2, 3]))
+            ctx.fill(Path(ellipseIn: CGRect(x: c.x - 5, y: c.y - 5, width: 10, height: 10)),
+                     with: .color(TelosColor.textPrimary))
+        }
+        var d = Path()
+        d.move(to: CGPoint(x: end.x, y: end.y - 6))
+        d.addLine(to: CGPoint(x: end.x + 6, y: end.y))
+        d.addLine(to: CGPoint(x: end.x, y: end.y + 6))
+        d.addLine(to: CGPoint(x: end.x - 6, y: end.y))
+        d.closeSubpath()
+        ctx.fill(d, with: .color(TelosColor.mint))
+    }
+}

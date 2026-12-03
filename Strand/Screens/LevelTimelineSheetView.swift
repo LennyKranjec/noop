@@ -72,6 +72,7 @@ struct LevelTimelineSheetView: View {
     @Environment(\.appModelRef) private var appModelRef
     /// The look-ahead projections, for the "in 8 weeks" line. Publishes only when a refresh lands.
     @ObservedObject private var projections = ProjectionSource.shared
+    @ObservedObject private var goals = GoalStore.shared
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     @Environment(\.dismiss) private var dismiss
@@ -97,6 +98,7 @@ struct LevelTimelineSheetView: View {
                     if dynamicTypeSize >= .accessibility1 { accessibleTrendRow }
                     meditationDeduction
                     projectionBlock
+                    goalsBlock
                     if !model.missing.isEmpty { missingCard }
 
                     Picker("", selection: $span) {
@@ -221,6 +223,30 @@ struct LevelTimelineSheetView: View {
         .padding(TelosSpace.m)
         .frame(maxWidth: .infinity, alignment: .leading)
         .noopPanel(cornerRadius: TelosRadius.tile)
+    }
+
+    /// EVERY GOAL, each on a time axis that ends at its own date: where the figure is today, its trend with the
+    /// standard deviation, and the distance left. The Level's own goals first, then by date.
+    @ViewBuilder private var goalsBlock: some View {
+        let today = Repository.localDayKey(Date())
+        let open = goals.activeGoals.sorted {
+            let a = $0.metric.kind == .level, b = $1.metric.kind == .level
+            return a == b ? $0.targetDate < $1.targetDate : a
+        }
+        if !open.isEmpty {
+            VStack(alignment: .leading, spacing: TelosSpace.l) {
+                Text("Goals")
+                    .telosScale()
+                    .textCase(.uppercase)
+                    .foregroundStyle(TelosColor.textTertiary)
+                ForEach(open) { goal in
+                    GoalPathView(assessment: projections.assess(goal, today: today), source: projections, today: today)
+                }
+            }
+            .padding(TelosSpace.m)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .noopPanel(cornerRadius: TelosRadius.tile)
+        }
     }
 
     /// Whose level the missing values belong to, BY THE DAY SHOWN. While today's level is pending the

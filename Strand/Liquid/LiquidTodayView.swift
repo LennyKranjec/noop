@@ -2283,7 +2283,8 @@ struct LiquidTodayView: View {
 
         let key = selectedDayKey
         // NOOP's own VO₂max from training, once a day, before anything reads the level.
-        await repo.bankNoopVo2Max(age: profile.age, sex: profile.sex, waistCm: profile.waistCm)
+        await repo.bankNoopVo2Max(age: profile.age, sex: profile.sex, waistCm: profile.waistCm,
+                                  weightKg: profile.weightKg, heightCm: profile.heightCm)
         let own = await repo.noopScores(day: key)
         noopCharge = own.charge
         noopEffort = own.effort

@@ -1728,13 +1728,21 @@ final class Repository: ObservableObject {
     ///
     /// Resting HR is the 7-day median WAKING resting HR (O7, `WakingRestingHR`); HRmax is observed from the wearer's own workout peaks (the runner-up
     /// peak, floored at the age formula; the age formula without enough workouts). See `VO2MaxEstimator`.
-    func bankNoopVo2Max(age: Int, sex: String = "", waistCm: Double = 0) async {
+    ///
+    /// A GUIDED TREADMILL TEST WINS for `treadmillTestDays`: it is the one measured figure, so the estimate does not
+    /// move the series off it until the test is old.
+    func bankNoopVo2Max(age: Int, sex: String = "", waistCm: Double = 0,
+                        weightKg: Double = 0, heightCm: Double = 0) async {
         let today = Self.localDayKey(Date())
         let tried = UserDefaults.standard.double(forKey: Self.noopVo2TriedKey)
         guard UserDefaults.standard.string(forKey: Self.noopVo2DayKey) != today,
               Date().timeIntervalSince1970 - tried >= Self.noopVo2RetrySeconds,
               let store = await ensureStore() else { return }
         UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: Self.noopVo2TriedKey)
+        if let test = Self.freshTreadmillTest() {
+            await writeVo2(test, source: Self.treadmillTestSource, day: today, store: store)
+            return
+        }
         // O7: the WAKING resting HR, not the sleep one. Uth (15.3·HRmax/RHR), the heart-rate reserve in the
         // run-based estimate and the HUNT model were all fitted on a waking seated/supine rest; the nightly
         // `restingHr` runs ~5–10 bpm below it and read VO₂max ~15% high. Per day: the stored measured
@@ -1805,29 +1813,60 @@ final class Repository: ObservableObject {
                 hardMinutes += m
             }
         }
+        // INTERVALS COUNT. A session's AVERAGE rarely reaches 85 % when it has rests in it; the per-sample hard minutes
+        // the week plan already banks (80 % of the reserve and up) see the work itself. Whichever saw more is used.
+        let bankedHard = await series(key: SessionIntensityCache.keyHard, source: SessionIntensityCache.source, days: 28)
+            .reduce(0.0) { $0 + $1.value }
+        hardMinutes = min(minutes, max(hardMinutes, bankedHard))
         let week = VO2MaxEstimator.ActivityWeek(
             activeDays: Int((Double(activeDayKeys.count) / 4).rounded()),
             minutesPerActiveDay: activeDayKeys.isEmpty ? 0 : minutes / Double(activeDayKeys.count),
             highIntensityFraction: minutes > 0 ? hardMinutes / minutes : 0)
-        let activityModel = VO2MaxEstimator.activityModel(
+        let hunt = VO2MaxEstimator.activityModel(
             age: Double(age), sex: sex, waistCm: waistCm, restingHr: rhr, week: week)
+        let activityModel = hunt ?? VO2MaxEstimator.bodyModel(
+            age: Double(age), sex: sex, weightKg: weightKg, heightCm: heightCm,
+            hardMinutesPerWeek: hardMinutes / 4, activeMinutesPerWeek: minutes / 4)
 
         guard hrMax > 0,
               let estimate = VO2MaxEstimator.estimate(sessions: sessions, restingHr: rhr, hrMax: hrMax,
-                                                      activityModel: activityModel),
+                                                      activityModel: activityModel,
+                                                      activityMethod: hunt == nil ? .bodyModel : .activityModel),
               Self.isBankableVo2Max(estimate)
         else { return }
         // The METHOD is banked with the value. It used to be dropped on the floor, so a figure that came
         // from nothing but a heart-rate ratio was indistinguishable on screen from one measured over five
         // runs. `vo2max_est`'s provenance row is exactly where that belongs (the Health card reads it and
         // shows an honest "unknown" for a tag it does not recognise, never an inferred one).
-        let provenance = [ScoreInputProvenanceRow(day: today, key: Self.noopVo2Key,
-                                                  sourceId: estimate.method.rawValue)]
+        await writeVo2(estimate.vo2max, source: estimate.method.rawValue, day: today, store: store)
+    }
+
+    private func writeVo2(_ value: Double, source: String, day: String, store: WhoopStore) async {
         try? await store.persistMetricSeriesWithProvenance(
-            points: [MetricPoint(day: today, key: Self.noopVo2Key, value: estimate.vo2max)],
-            provenance: provenance,
+            points: [MetricPoint(day: day, key: Self.noopVo2Key, value: value)],
+            provenance: [ScoreInputProvenanceRow(day: day, key: Self.noopVo2Key, sourceId: source)],
             deviceId: computedDeviceId)
-        UserDefaults.standard.set(today, forKey: Self.noopVo2DayKey)
+        UserDefaults.standard.set(day, forKey: Self.noopVo2DayKey)
+    }
+
+    private static let treadmillTestKey = "vo2max.treadmillTest.v1"
+    private static let treadmillTestSource = "treadmillTest"
+    /// How long a guided test stands for the wearer's VO₂max.
+    nonisolated static let treadmillTestDays = 60
+
+    /// The last guided test's value while it is fresh, or nil.
+    static func freshTreadmillTest(now: Date = Date(), _ d: UserDefaults = .standard) -> Double? {
+        guard let s = d.dictionary(forKey: treadmillTestKey) as? [String: Double], let v = s["value"], let at = s["at"]
+        else { return nil }
+        let age = now.timeIntervalSince1970 - at
+        return age >= 0 && age < Double(treadmillTestDays) * 86_400 ? v : nil
+    }
+
+    /// Keep a guided treadmill test's result and make it today's VO₂max.
+    func bankTreadmillTest(vo2max: Double, now: Date = Date()) async {
+        guard VO2MaxEstimator.plausible.contains(vo2max), let store = await ensureStore() else { return }
+        UserDefaults.standard.set(["value": vo2max, "at": now.timeIntervalSince1970], forKey: Self.treadmillTestKey)
+        await writeVo2(vo2max, source: Self.treadmillTestSource, day: Self.localDayKey(now), store: store)
     }
 
     /// Whether a trailing-week resting-HR window carries enough measured days to estimate a resting HR

@@ -7,7 +7,7 @@ enum AppChangelog {
 
     /// Bump this when you add a release below. The "What's New" sheet shows automatically when the
     /// stored last-seen version is behind this. (Decoupled from the bundle version on purpose.)
-    static let currentVersion = "12.0.3"
+    static let currentVersion = "12.1.0"
 
     struct Release: Identifiable {
         let version: String
@@ -19,6 +19,19 @@ enum AppChangelog {
 
     /// Newest first.
     static let releases: [Release] = [
+        Release(
+            version: "12.1.0",
+            title: "A path to every goal, a guided VO₂max test, and a simpler coach",
+            date: "December 2026",
+            items: [
+                "**Every goal has its own chart.** Where you are, your trend with its standard deviation, and the way to the goal on an axis that ends at its date. On the Goals screen and in the Level sheet.",
+                "**VO₂max test on a treadmill.** More → Body → VO₂max-Test tells you which speed and incline to set, reads your heart rate live, and ends by itself.",
+                "**VO₂max without a waist measurement.** Weight and height stand in, intervals count as hard minutes, and one calculation writes the figure instead of two.",
+                "**A simpler coach.** The bar beside the replies is gone.",
+                "**No XP on screen.** Quests and streaks stay. Settings → Features brings the points back.",
+                "**Faster scoring.** Re-scoring the Level's history needs far fewer date calculations.",
+            ]
+        ),
         Release(
             version: "12.0.3",
             title: "A Level that follows your heart, sleep and training, a drinking plan, and widgets that get their data",

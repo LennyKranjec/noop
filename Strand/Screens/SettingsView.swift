@@ -4112,10 +4112,15 @@ private struct FeaturesAlertsAndRituals: View {
     /// Mirrors `LiveStressMonitor.alertScreenEnabledKey`; written only through `setAlertScreenEnabled`,
     /// which also marks the one-time off-migration done so a switch turned back on stays on.
     @AppStorage(LiveStressMonitor.alertScreenEnabledKey) private var stressScreen = false
+    @AppStorage(QuestXP.key) private var showXP = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: TelosSpace.s) {
             SettingsSubhead(title: "Alerts and rituals")
+            SettingsToggleRow(
+                title: "Show quest points (XP)",
+                help: "Off keeps the quests, the streak and the make-ups and only hides the points. They keep counting.",
+                isOn: $showXP)
             SettingsToggleRow(
                 title: "Full-screen stress alert",
                 help: "Interrupts you when two ten-minute readings in a row are high while you are still. Off by default; the stress reading itself keeps running, and the stress tile still opens the full screen.",

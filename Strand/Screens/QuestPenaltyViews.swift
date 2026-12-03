@@ -116,7 +116,7 @@ struct QuestPenaltyBoard: View {
                     .accessibilityHidden(true)
                 PGOverline("PENALTIES / DEBT", ink: red)
                 Spacer(minLength: TelosSpace.s)
-                if cost > 0 {
+                if cost > 0, QuestXP.shown {
                     Text(verbatim: "\(QuestPenaltyText.signed(-cost)) XP")
                         .font(TelosType.numeralXS)
                         .foregroundStyle(red)
@@ -234,9 +234,11 @@ private struct QuestDebtBlock: View {
                         .font(TelosType.subhead.weight(.semibold))
                         .foregroundStyle(TelosColor.textPrimary)
                         .fixedSize(horizontal: false, vertical: true)
-                    Text(verbatim: "CLEARS \(QuestPenaltyText.signed(debt.restoreXp)) XP BACK")
-                        .font(TelosType.scaleNumber)
-                        .foregroundStyle(TelosColor.textSecondary)
+                    if QuestXP.shown {
+                        Text(verbatim: "CLEARS \(QuestPenaltyText.signed(debt.restoreXp)) XP BACK")
+                            .font(TelosType.scaleNumber)
+                            .foregroundStyle(TelosColor.textSecondary)
+                    }
                 }
                 Spacer(minLength: TelosSpace.s)
                 Image(systemName: "chevron.right")
@@ -251,7 +253,7 @@ private struct QuestDebtBlock: View {
         }
         .buttonStyle(TelosPressButtonStyle())
         .accessibilityElement(children: .combine)
-        .accessibilityLabel(Text("Debt: \(debt.target). Clears \(debt.restoreXp) XP back."))
+        .accessibilityLabel(Text("Debt: \(debt.target)"))
     }
 }
 
@@ -281,6 +283,14 @@ private struct QuestAwaitingRow: View {
     }
 }
 
+/// Whether the quest points (XP) are SHOWN. Off by default (owner, 2026-12: a calmer app). Nothing else changes: the
+/// quests, the streak, the make-ups and the ledger keep working and keep counting, so switching it back on shows the
+/// same figures.
+enum QuestXP {
+    static let key = "quests.showXP"
+    static var shown: Bool { UserDefaults.standard.bool(forKey: key) }
+}
+
 /// The game layer at chip size, on the quest row: the balance and the streak. Opens the record.
 struct QuestLedgerChip: View {
     let ledger: QuestLedger
@@ -291,13 +301,16 @@ struct QuestLedgerChip: View {
         let shape = Capsule(style: .continuous)
         return Button(action: onTap) {
             HStack(spacing: TelosSpace.xs) {
-                // Neutral marks, not game icons (decision 19): the balance and the run length.
-                Image(systemName: "plusminus.circle")
+                // Neutral marks, not game icons (decision 19): the balance and the run length. With the points hidden
+                // the chip is the way into the record, so it keeps a mark of its own.
+                Image(systemName: QuestXP.shown ? "plusminus.circle" : "clock.arrow.circlepath")
                     .font(TelosType.glyphChevron)
-                    .foregroundStyle(inRed ? TelosColor.critical : TelosColor.textSecondary)
-                Text(verbatim: ledger.balanceText)
-                    .font(TelosType.numeralXS)
-                    .foregroundStyle(inRed ? TelosColor.critical : TelosColor.textSecondary)
+                    .foregroundStyle(inRed && QuestXP.shown ? TelosColor.critical : TelosColor.textSecondary)
+                if QuestXP.shown {
+                    Text(verbatim: ledger.balanceText)
+                        .font(TelosType.numeralXS)
+                        .foregroundStyle(inRed ? TelosColor.critical : TelosColor.textSecondary)
+                }
                 if ledger.streak > 0 {
                     Image(systemName: "repeat")
                         .font(TelosType.glyphChevron)
@@ -315,7 +328,7 @@ struct QuestLedgerChip: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(TelosPressButtonStyle())
-        .accessibilityLabel(Text("XP and streak. Opens the penalty record."))
+        .accessibilityLabel(Text("Streak. Opens the penalty record."))
     }
 }
 
@@ -361,13 +374,17 @@ struct QuestPenaltyHistorySheet: View {
                 }
 
                 HStack(spacing: TelosSpace.s) {
-                    stat("BALANCE", ledger.balanceText, ledger.balance < 0 ? red : TelosColor.textPrimary)
+                    if QuestXP.shown {
+                        stat("BALANCE", ledger.balanceText, ledger.balance < 0 ? red : TelosColor.textPrimary)
+                    }
                     stat("STREAK", "\(ledger.streak) · best \(ledger.bestStreak)", TelosColor.textPrimary)
                 }
-                HStack(spacing: TelosSpace.s) {
-                    stat("LOST", "\(QuestPenaltyText.signed(-ledger.netLost(today: today))) XP", red)
-                    stat("WON BACK", "\(QuestPenaltyText.signed(ledger.restored(today: today))) XP",
-                         TelosColor.positive)
+                if QuestXP.shown {
+                    HStack(spacing: TelosSpace.s) {
+                        stat("LOST", "\(QuestPenaltyText.signed(-ledger.netLost(today: today))) XP", red)
+                        stat("WON BACK", "\(QuestPenaltyText.signed(ledger.restored(today: today))) XP",
+                             TelosColor.positive)
+                    }
                 }
 
                 if !counts.isEmpty {

@@ -650,6 +650,7 @@ final class IntelligenceEngine: ObservableObject {
             gateDays: gate7, age: profile.age, sex: profile.sex, waistCm: profile.waistCm,
             heightCm: profile.heightCm, weightKg: profile.weightKg, computedId: computedId,
             satKey: Self.saturdayKey(onOrBefore: newestDay), wakingRhrByDay: wakingByDay)
+            .filter { $0.key != "vo2max_est" }
         if !rows.isEmpty {
             try? await store.persistMetricSeriesWithProvenance(
                 points: rows,
@@ -3044,6 +3045,9 @@ final class IntelligenceEngine: ObservableObject {
             heightCm: profile.heightCm, weightKg: profile.weightKg, computedId: computedId,
             satKey: IntelligenceEngine.saturdayKey(onOrBefore: newestDay),
             wakingRhrByDay: wakingRhrByDay)
+            // ONE WRITER for VO₂max: `Repository.bankNoopVo2Max`. This pass's fallback is the rough heart-rate ratio
+            // that path refuses, and both used to share one key.
+            .filter { $0.key != "vo2max_est" }
         if !faPts.isEmpty {
             try? await store.persistMetricSeriesWithProvenance(
                 points: faPts,

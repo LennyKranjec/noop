@@ -44,11 +44,14 @@ public enum VO2MaxEstimator {
         public let durationS: Double
         public let distanceM: Double
         public let avgHr: Double
-        public init(start: Date, durationS: Double, distanceM: Double, avgHr: Double) {
+        /// Incline in per cent, 0 when it is not known.
+        public let gradePercent: Double
+        public init(start: Date, durationS: Double, distanceM: Double, avgHr: Double, gradePercent: Double = 0) {
             self.start = start
             self.durationS = durationS
             self.distanceM = distanceM
             self.avgHr = avgHr
+            self.gradePercent = gradePercent
         }
     }
 
@@ -57,6 +60,8 @@ public enum VO2MaxEstimator {
         case blended
         /// HUNT (Nes 2011) from age, sex, waist, resting HR and the weekly zone activity index.
         case activityModel
+        /// Jackson 1990 from age, sex, weight, height and weekly activity, when there is no waist measurement.
+        case bodyModel
         /// From runs / walks: speed against heart-rate reserve.
         case submaximal
         /// Uth 2004: HRmax / resting HR.
@@ -96,9 +101,9 @@ public enum VO2MaxEstimator {
         let speed = s.distanceM / (s.durationS / 60)
         let cost: Double
         if runBand.contains(speed) {
-            cost = 3.5 + 0.2 * speed
+            cost = 3.5 + 0.2 * speed + 0.9 * speed * s.gradePercent / 100
         } else if walkBand.contains(speed) {
-            cost = 3.5 + 0.1 * speed
+            cost = 3.5 + 0.1 * speed + 1.8 * speed * s.gradePercent / 100
         } else {
             return nil
         }
@@ -151,17 +156,39 @@ public enum VO2MaxEstimator {
         return plausible.contains(v) ? v : nil
     }
 
+    /// The non-exercise estimate without a waist (Jackson et al. 1990, the BMI form): age, sex, weight, height and a
+    /// 0–7 activity rating. Rougher than the HUNT one; used only where that cannot be.
+    public static func bodyModel(age: Double, sex: String, weightKg: Double, heightCm: Double,
+                                 hardMinutesPerWeek: Double, activeMinutesPerWeek: Double) -> Double? {
+        guard age > 0, weightKg > 20, heightCm > 100 else { return nil }
+        let rating: Double
+        if hardMinutesPerWeek >= 180 { rating = 7 }
+        else if hardMinutesPerWeek >= 60 { rating = 6 }
+        else if hardMinutesPerWeek >= 30 { rating = 5 }
+        else if hardMinutesPerWeek >= 10 { rating = 4 }
+        else if activeMinutesPerWeek >= 60 { rating = 3 }
+        else if activeMinutesPerWeek >= 10 { rating = 2 }
+        else { rating = 1 }
+        let metres = heightCm / 100
+        let bmi = weightKg / (metres * metres)
+        let male: Double = sex == "female" ? 0 : (sex == "male" ? 1 : 0.5)
+        let terms: [Double] = [56.363, 1.921 * rating, -0.381 * age, -0.754 * bmi, 10.987 * male]
+        let v = terms.reduce(0, +)
+        return plausible.contains(v) ? v : nil
+    }
+
     /// The estimate as of `now`: runs blended with the zone model, whichever of them exists, else the
     /// HR ratio.
     public static func estimate(sessions: [Session], restingHr: Double?, hrMax: Double?,
-                                activityModel: Double?, now: Date = Date()) -> Estimate? {
+                                activityModel: Double?, activityMethod: Method = .activityModel,
+                                now: Date = Date()) -> Estimate? {
         let runs = estimate(sessions: sessions, restingHr: restingHr, hrMax: hrMax, now: now)
         switch (runs, activityModel) {
         case let (r?, a?) where r.method == .submaximal:
             let w = Double(r.sessions) / Double(r.sessions + 2)
             return Estimate(vo2max: w * r.vo2max + (1 - w) * a, method: .blended, sessions: r.sessions)
         case let (_, a?):
-            return Estimate(vo2max: a, method: .activityModel, sessions: 0)
+            return Estimate(vo2max: a, method: activityMethod, sessions: 0)
         default:
             return runs
         }
