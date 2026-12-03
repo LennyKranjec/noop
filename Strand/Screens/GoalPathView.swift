@@ -79,7 +79,7 @@ struct GoalPathView: View {
                           tint: LookAheadStyle.tint(m))
                 .frame(height: 132)
             if let fit = projection?.fit {
-                Text(verbatim: "Trend \(fit.significant ? (fit.slopePerWeek >= 0 ? "+" : "−") + m.formatWithUnit(abs(fit.slopePerWeek)) + " pro Woche" : "nicht eindeutig") · Standardabweichung ±\(m.formatWithUnit(fit.sigma))")
+                Text(verbatim: trendText(fit, m))
                     .font(TelosType.caption)
                     .foregroundStyle(TelosColor.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -91,6 +91,14 @@ struct GoalPathView: View {
             }
         }
         .accessibilityElement(children: .combine)
+    }
+
+    /// "Trend +0,4 pro Woche · Standardabweichung ±1,2", or that the trend cannot be told apart from noise.
+    private func trendText(_ fit: TrendFit, _ m: ProjectionMetricID) -> String {
+        let spread = " · Standardabweichung ±" + m.formatWithUnit(fit.sigma)
+        guard fit.significant else { return "Trend nicht eindeutig" + spread }
+        let sign = fit.slopePerWeek >= 0 ? "+" : "−"
+        return "Trend " + sign + m.formatWithUnit(abs(fit.slopePerWeek)) + " pro Woche" + spread
     }
 
     private func figure(_ label: String, _ value: String) -> some View {
@@ -149,7 +157,7 @@ private struct GoalPathChart: View {
         now.move(to: CGPoint(x: px(0), y: 0))
         now.addLine(to: CGPoint(x: px(0), y: plotH))
         ctx.stroke(now, with: .color(TelosColor.lineStrong), lineWidth: 1)
-        let axis = { (text: String, x: CGFloat, anchor: UnitPoint) in
+        func axis(_ text: String, _ x: CGFloat, _ anchor: UnitPoint) {
             ctx.draw(Text(verbatim: text).font(TelosType.scaleNumber).foregroundColor(TelosColor.textTertiary),
                      at: CGPoint(x: x, y: size.height), anchor: anchor)
         }
