@@ -210,9 +210,12 @@ struct InsightsView: View {
 
     var body: some View {
         ScreenScaffold(title: "Insights", subtitle: "Interrogate what affects what.",
-                       // PERF (scroll): lazy column, byte-identical layout (LazyVStack == eager VStack
-                       // alignment/spacing/header). The content is one inner eager VStack, so any nested
-                       // staggered reveals are unchanged; this only defers building that stack on scroll-in.
+                       // PERF (scroll): lazy column, same alignment/spacing/header as the eager VStack. The
+                       // loaded content sits in a `Group`, which is transparent to the LazyVStack, so each
+                       // card is its own lazy row and the ranked-effect / activity-cost / relationship lists
+                       // are only built once they scroll in. Each card past the first tops the scaffold's
+                       // 20 pt up to `sectionSpacing`, the gap it had in the old inner stack. Those lists no
+                       // longer stagger their cards in: their rows first appear mid-scroll.
                        lazy: true,
                        // Liquid finish: the same full-bleed day-of-sky backdrop Today + the other liquid
                        // tabs carry, so Insights sits in one atmosphere ("the options change, not the page").
@@ -221,7 +224,7 @@ struct InsightsView: View {
             if !loaded {
                 ComingSoon(what: "Reading your journal and outcomes…")
             } else {
-                VStack(alignment: .leading, spacing: NoopMetrics.sectionSpacing) {
+                Group {
                     // v5: a single row into the "What moves you" hub, the lag-aware ranked-effect feed
                     // + alcohol/caffeine dose-response. Reachable as its own destination too; this is the
                     // honest in-Insights entry point.
@@ -232,16 +235,20 @@ struct InsightsView: View {
                                    numericAnswers: dayNumeric,
                                    dayOffset: $journalDayOffset,
                                    onChanged: { Task { await load() } })
+                        .padding(.top, NoopMetrics.sectionSpacing - 20)
                     // Mind, daily mood check-in + mood↔body correlations.
                     // Self-contained (owns its own load/state); sits with the
                     // journal card so the two daily-logging surfaces read as one
                     // "log today" block above the derived insights.
                     MindSection()
+                        .padding(.top, NoopMetrics.sectionSpacing - 20)
                     // Caffeine window (#526), log an intake + a rough on-device "still active" hint.
                     // Self-contained (owns its own UserDefaults-backed store); sits in the same
                     // "log today" block. Opt-in: shows nothing until the user logs an intake.
                     CaffeineLogCard()
+                        .padding(.top, NoopMetrics.sectionSpacing - 20)
                     experimentRetiredSection
+                        .padding(.top, NoopMetrics.sectionSpacing - 20)
                     if behaviours.isEmpty {
                         // No journal yet, explain, without dead-ending on a paid export.
                         NoopCard {
@@ -250,11 +257,15 @@ struct InsightsView: View {
                                 .foregroundStyle(StrandPalette.textSecondary)
                                 .fixedSize(horizontal: false, vertical: true)
                         }
+                        .padding(.top, NoopMetrics.sectionSpacing - 20)
                     } else {
                         behaviourSection
+                            .padding(.top, NoopMetrics.sectionSpacing - 20)
                     }
                     activityCostSection
+                        .padding(.top, NoopMetrics.sectionSpacing - 20)
                     relationshipsSection
+                        .padding(.top, NoopMetrics.sectionSpacing - 20)
                 }
             }
         }
@@ -1074,7 +1085,6 @@ struct InsightsView: View {
             } else {
                 ForEach(ranked.indices, id: \.self) { i in
                     effectCard(ranked[i])
-                        .staggeredAppear(index: i)
                 }
             }
         }
@@ -1215,7 +1225,6 @@ struct InsightsView: View {
             } else {
                 ForEach(Array(activityCosts.enumerated()), id: \.element.sport) { index, cost in
                     activityCostCard(cost)
-                        .staggeredAppear(index: index)
                 }
             }
         }

@@ -25,7 +25,10 @@ struct StrapCuesSettingsView: View {
 
     var body: some View {
         ScreenScaffold(title: "Strap cues",
-                       subtitle: "Purposeful vibrations on your strap: move, breathe, wind down, and timers you start.") {
+                       subtitle: "Purposeful vibrations on your strap: move, breathe, wind down, and timers you start.",
+                       // PERF (scroll): ten cards as flat siblings, so a lazy column builds each one only
+                       // once it scrolls in. Same alignment, spacing and header as the eager column.
+                       lazy: true) {
             limitsCard
             sittingCard
             breathingCard

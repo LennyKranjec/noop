@@ -50,29 +50,41 @@ struct HydrationView: View {
         ScreenScaffold(title: "Hydration",
                        subtitle: "Your fluid intake today, on \(Platform.deviceNounPhrase) only.",
                        onRefresh: { await reload() },
+                       // PERF (scroll): lazy column. The sections sit in a `Group`, which is transparent to
+                       // the LazyVStack, so each is its own lazy row and the history / totals cards below
+                       // the fold are only built once they scroll in. Each section past the first tops the
+                       // scaffold's 20 pt up to `sectionGap`, the gap it had in the old inner stack.
+                       lazy: true,
                        // Liquid finish: the same full-bleed day-of-sky backdrop Today + the other liquid
                        // tabs carry, so Hydration sits in one atmosphere.
                        topBackground: liquidScaffoldSky()) {
-            VStack(alignment: .leading, spacing: NoopMetrics.sectionGap) {
+            Group {
                 ringSection
                 planSection
+                    .padding(.top, NoopMetrics.sectionGap - 20)
                 logSection
+                    .padding(.top, NoopMetrics.sectionGap - 20)
                 entriesSection
+                    .padding(.top, NoopMetrics.sectionGap - 20)
                 historySection
+                    .padding(.top, NoopMetrics.sectionGap - 20)
                 todayTotalSection
+                    .padding(.top, NoopMetrics.sectionGap - 20)
                 Text(verbatim: "Dein eigener Trinkplan. Allgemeine Orientierung, keine medizinische Beratung.")
                     .font(StrandFont.footnote)
                     .foregroundStyle(StrandPalette.textTertiary)
                     .fixedSize(horizontal: false, vertical: true)
+                    .padding(.top, NoopMetrics.sectionGap - 20)
             }
-            // Rise the hero vessel + tube to the current fill on appear, and re-draw when a log moves it.
-            // macOS-13-safe single-param onChange.
-            .onChangeCompat(of: fraction) { newFraction in
-                withAnimation(.easeOut(duration: 0.9)) { heroFraction = newFraction }
-            }
-            .onAppear {
-                withAnimation(.easeOut(duration: 0.9)) { heroFraction = fraction }
-            }
+        }
+        // Rise the hero vessel + tube to the current fill on appear, and re-draw when a log moves it.
+        // macOS-13-safe single-param onChange. Hung on the scaffold, not on the sections: a modifier on
+        // their `Group` would land on every section, once each.
+        .onChangeCompat(of: fraction) { newFraction in
+            withAnimation(.easeOut(duration: 0.9)) { heroFraction = newFraction }
+        }
+        .onAppear {
+            withAnimation(.easeOut(duration: 0.9)) { heroFraction = fraction }
         }
         .task(id: reloadTick) { await reload() }
         // #798 - edit a logged drink's amount.

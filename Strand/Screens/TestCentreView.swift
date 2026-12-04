@@ -158,17 +158,30 @@ struct TestCentreView: View {
         captures: [], questionnaire: [], liveReadout: [],
         capture: .toggle, includesScreenshot: false, requires5MG: false)
 
+    /// The scaffold's lazy column spaces its rows 20 pt apart; the cards used to sit in their own stack
+    /// at `NoopMetrics.sectionSpacing`. Each card past the first adds the difference on top, so
+    /// flattening them into lazy rows keeps the gaps they had.
+    private static let sectionSpacingTopUp: CGFloat = max(0, NoopMetrics.sectionSpacing - 20)
+
     var body: some View {
         ScreenScaffold(title: "Test Centre",
-                       subtitle: "Turn on a test for the thing that's wrong, wear the strap, then tap Report. All on \(Platform.deviceNounPhrase).") {
-            VStack(alignment: .leading, spacing: NoopMetrics.sectionSpacing) {
+                       subtitle: "Turn on a test for the thing that's wrong, wear the strap, then tap Report. All on \(Platform.deviceNounPhrase).",
+                       // PERF (scroll): lazy column. The cards sit in a `Group`, not a stack, so each one is
+                       // its OWN lazy row and the long ones further down are only built once they scroll in;
+                       // the 4 pt each adds on top keeps the old `sectionSpacing` gap over the column's 20 pt.
+                       // Only the first two ripple in: a lazy row further down first appears mid-scroll.
+                       lazy: true) {
+            Group {
                 domainModesCard.staggeredAppear(index: 0)
                 diagnosticToolsCard.staggeredAppear(index: 1)
-                if is5MG { rawDataCollectorCard.staggeredAppear(index: 2) }
-                if is5MG { fiveMGProtocolDiagnosticsCard.staggeredAppear(index: 3) }
-                if ouraPaired { ouraCard.staggeredAppear(index: 2) }
-                exportCard.staggeredAppear(index: 2)
-                experimentalAlgorithmsCard.staggeredAppear(index: 3)
+                    .padding(.top, Self.sectionSpacingTopUp)
+                if is5MG { rawDataCollectorCard.padding(.top, Self.sectionSpacingTopUp) }
+                if is5MG { fiveMGProtocolDiagnosticsCard.padding(.top, Self.sectionSpacingTopUp) }
+                if ouraPaired { ouraCard.padding(.top, Self.sectionSpacingTopUp) }
+                exportCard
+                    .padding(.top, Self.sectionSpacingTopUp)
+                experimentalAlgorithmsCard
+                    .padding(.top, Self.sectionSpacingTopUp)
             }
         }
         .id(refreshToken)

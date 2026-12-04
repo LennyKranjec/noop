@@ -340,15 +340,25 @@ struct SettingsView: View {
                        // The day-of-sky liquid backdrop, matching Today / Health / Sleep / Trends / Devices:
                        // a fixed, full-bleed time-of-day sky behind the scroll content (it does not scroll).
                        // Settings' own frosted cards sit on the dark canvas below the sky band, unchanged.
+                       // PERF (scroll): lazy column, so the long cards further down are only built once they
+                       // scroll in. The sections sit in a `Group`, not a stack, so each one is its OWN lazy
+                       // row; the 4 pt each adds on top keeps the old `sectionSpacing` gap over the column's
+                       // 20 pt. Only the first two ripple in: a lazy row further down first appears mid-scroll.
+                       lazy: true,
                        topBackground: liquidScaffoldSky()) {
-            VStack(alignment: .leading, spacing: NoopMetrics.sectionSpacing) {
+            Group {
                 // Everyday sections stay expanded (S3): the ones a first-run user actually needs.
                 profileCard.staggeredAppear(index: 0)
                 unitsCard.staggeredAppear(index: 1)
-                appearanceCard.staggeredAppear(index: 2)
-                SettingsLiveReader { strapCard }.staggeredAppear(index: 3)
-                streakCard.staggeredAppear(index: 4)
-                featuresCard.staggeredAppear(index: 5)
+                    .padding(.top, Self.sectionSpacingTopUp)
+                appearanceCard
+                    .padding(.top, Self.sectionSpacingTopUp)
+                SettingsLiveReader { strapCard }
+                    .padding(.top, Self.sectionSpacingTopUp)
+                streakCard
+                    .padding(.top, Self.sectionSpacingTopUp)
+                featuresCard
+                    .padding(.top, Self.sectionSpacingTopUp)
 
                 // Lower-frequency sections collapse behind a single default-closed disclosure so the
                 // screen opens at ~6 sections instead of 11. Nothing is removed; every section here
@@ -365,10 +375,11 @@ struct SettingsView: View {
                     experimentalCard
                     backupCard
                 }
-                .staggeredAppear(index: 6)
+                .padding(.top, Self.sectionSpacingTopUp)
 
                 // About stays expanded at the foot (version, links and the help sheets people return to).
-                aboutCard.staggeredAppear(index: 7)
+                aboutCard
+                    .padding(.top, Self.sectionSpacingTopUp)
             }
         }
         .alert(backupAlertTitle, isPresented: $showBackupAlert) {
@@ -433,6 +444,11 @@ struct SettingsView: View {
         }
         #endif
     }
+
+    /// The scaffold's lazy column spaces its rows 20 pt apart; the sections used to sit in their own
+    /// stack at `NoopMetrics.sectionSpacing`. Each section past the first adds the difference on top, so
+    /// flattening them into lazy rows keeps the gaps they had.
+    private static let sectionSpacingTopUp: CGFloat = max(0, NoopMetrics.sectionSpacing - 20)
 
     // MARK: - Profile
 

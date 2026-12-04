@@ -170,138 +170,143 @@ struct SleepView: View {
                        topBackground: resolved == nil ? nil : AnyView(SleepHeroBackdrop())) {
             Group {
                 if let resolved {
-                    // Each top-level section fades + rises in sequence on first appear (Reduce-Motion safe).
-                    VStack(alignment: .leading, spacing: NoopMetrics.sectionSpacing) {
-                        if let sleepUndo { sleepUndoBanner(sleepUndo) }
-                        SleepFreshnessNote(latestWakeTs: resolved.night.session.endTs)
-                        // Telos 2.0 (§6.3): the Rest hero — a violet orb behind a thin luminous Rest ring,
-                        // the night's four figures in a glass strip, Customize at its foot. The glow is the
-                        // fixed topBackground (`SleepHeroBackdrop`), not part of the scrolling column.
-                        restHero(resolved)
-                            .staggeredAppear(index: 0)
-                        // §6.14: "Tonight" sits directly under the Rest hero — the sleep anchor's evening.
-                        TonightCardView()
-                            .staggeredAppear(index: 1)
-                        // #sleep-layout: the analytical cards render in the user's saved order minus the
-                        // hidden set, below the pinned Rest hero. Reordered via the Arrange sheet.
-                        ForEach(Array(sleepVisibleSections.enumerated()), id: \.element) { idx, section in
-                            sleepSectionView(section, resolved).staggeredAppear(index: idx + 2)
-                        }
+                    // PERF (scroll): no wrapping VStack. The `Group` and this `if` are transparent to the
+                    // scaffold's LazyVStack, so every card below is its OWN lazy row and the trend/ledger
+                    // cards are only built when they scroll in. One wrapping VStack was a single row, which
+                    // built all of them up-front and defeated `lazy: true`. The rows now sit at the column's
+                    // 20 pt instead of `sectionSpacing` (24). The cards below the hero and Tonight no longer
+                    // ripple in: a lazy row first appears mid-scroll, where a reveal would animate.
+                    if let sleepUndo { sleepUndoBanner(sleepUndo) }
+                    SleepFreshnessNote(latestWakeTs: resolved.night.session.endTs)
+                    // Telos 2.0 (§6.3): the Rest hero — a violet orb behind a thin luminous Rest ring,
+                    // the night's four figures in a glass strip, Customize at its foot. The glow is the
+                    // fixed topBackground (`SleepHeroBackdrop`), not part of the scrolling column.
+                    restHero(resolved)
+                        .staggeredAppear(index: 0)
+                    // §6.14: "Tonight" sits directly under the Rest hero — the sleep anchor's evening.
+                    TonightCardView()
+                        .staggeredAppear(index: 1)
+                    // #sleep-layout: the analytical cards render in the user's saved order minus the
+                    // hidden set, below the pinned Rest hero. Reordered via the Arrange sheet.
+                    ForEach(Array(sleepVisibleSections.enumerated()), id: \.element) { _, section in
+                        sleepSectionView(section, resolved)
                     }
                 } else {
                     emptyState
                 }
             }
-            // LiquidScoreGauge owns its own count-up animation (same as Home heroes).
-            // Persist the freshly-built model so subsequent renders with the same inputs hit
-            // the cache. Writing State during body is not allowed, so commit it after layout;
-            // `resolved` already drives THIS frame, so there is no flash and no extra rebuild.
-            .onChangeCompat(of: key) { newKey in
-                modelKey = newKey
-                navDaysCache = SleepModel.navDays(navSessions: navSessions)
-                model = buildModel()
-                // New data invalidates a navigated offset — the same offset would silently
-                // point at a different session. Snap back to last night. (#160)
+        }
+        // The loads, the model cache and three of the sheets hang off the SCAFFOLD, not off the content
+        // `Group`: a modifier on a Group is applied per child, and the cards are separate lazy rows now.
+        // LiquidScoreGauge owns its own count-up animation (same as Home heroes).
+        // Persist the freshly-built model so subsequent renders with the same inputs hit
+        // the cache. Writing State during body is not allowed, so commit it after layout;
+        // `resolved` already drives THIS frame, so there is no flash and no extra rebuild.
+        .onChangeCompat(of: key) { newKey in
+            modelKey = newKey
+            navDaysCache = SleepModel.navDays(navSessions: navSessions)
+            model = buildModel()
+            // New data invalidates a navigated offset — the same offset would silently
+            // point at a different session. Snap back to last night. (#160)
+            nightOffset = 0
+            navNight = nil
+        }
+        // The navigated night is decoded once per ◀/▶ press, never per body pass —
+        // `decodedNight` JSON-decodes and body re-evaluates at 1Hz while HR streams. (#160)
+        .onChangeCompat(of: nightOffset) { newOffset in
+            navNight = newOffset == 0 ? nil : decodedNight(at: newOffset)
+        }
+        .onAppear {
+            if modelKey != key {
+                modelKey = key
+                model = resolved
                 nightOffset = 0
                 navNight = nil
-            }
-            // The navigated night is decoded once per ◀/▶ press, never per body pass —
-            // `decodedNight` JSON-decodes and body re-evaluates at 1Hz while HR streams. (#160)
-            .onChangeCompat(of: nightOffset) { newOffset in
-                navNight = newOffset == 0 ? nil : decodedNight(at: newOffset)
-            }
-            .onAppear {
-                if modelKey != key {
-                    modelKey = key
-                    model = resolved
-                    nightOffset = 0
-                    navNight = nil
-                }
-            }
-            // Load EVERY sleep block across BOTH sources (un-deduplicated) so the hero's ◀/▶ can
-            // browse split-sleep days the dashboard collapses — including Bluetooth-only nights,
-            // whose blocks live under the computed source. Re-runs whenever a sync/import bumps
-            // refreshSeq; snaps back to the newest day and rebuilds the model so offset 0 reflects
-            // the freshly-loaded blocks. (#170)
-            .task(id: repo.refreshSeq) {
-                allSessions = await repo.allSleepSessions()
-                // Load the learned habitual midsleep the engine used, so the main-night pick aligns to it
-                // (a shift/late sleeper) instead of only the cold-start band. nil under threshold. (#547)
-                habitualMidsleepSec = await repo.habitualMidsleepSec()
-                // Per-epoch motion for every block (#407), keyed by detected start. mergeDay reads only the
-                // already-resolved group's entries — this just pre-fetches them all so the model build is sync.
-                motionByStart = await repo.sessionMotions(sessions: allSessions)
-                // The Rest confidence tiers the engine persisted beside each day's score (on-device only;
-                // an imported WHOOP score is WHOOP's own and carries no tier here).
-                let tiers = await repo.series(key: ScoreConfidence.SeriesKey.rest,
-                                              source: repo.deviceId + "-noop", days: 400)
-                var tierMap: [String: ScoreConfidence] = [:]
-                for point in tiers {
-                    if let tier = ScoreConfidence.from(ordinal: point.value) { tierMap[point.day] = tier }
-                }
-                restTierByDay = tierMap
-                nightOffset = 0
-                navNight = nil
-                modelKey = dataKey
-                navDaysCache = SleepModel.navDays(navSessions: navSessions)
-                model = buildModel()
-            }
-            .sheet(item: $wakeEdit) { edit in
-                // The night's RECORDED coverage for the #940 guards: from the immutable detected
-                // onset (where the strap actually saw the night; an earlier hand-set onset widens
-                // it) through the current wake. A corrected window that abandons this range has no
-                // data to stage from, so the editor confirms the move instead of silently creating
-                // a phantom night.
-                let coverageLo = min(edit.detectedStartTs, edit.bedTs)
-                SleepTimeEditor(bedTs: edit.bedTs, wakeTs: edit.wakeTs,
-                                coverage: coverageLo...max(edit.wakeTs, coverageLo + 1),
-                                suppressesReDetection: !edit.userEdited,
-                                onSave: { newBedTs, newWakeTs in
-                    await repo.editSleepTimes(detectedStartTs: edit.detectedStartTs, oldEndTs: edit.wakeTs,
-                                              storedStagesJSON: edit.stagesJSON,
-                                              newStartTs: newBedTs, newEndTs: newWakeTs)
-                    // Re-score the day so the dashboard aggregates (Rest / recovery) honor the corrected
-                    // sleep window, not just the Sleep tab's session view; then refresh the read cache.
-                    await intelligence.analyzeRecent()
-                    await repo.refresh()
-                }, onDelete: {
-                    // Delete = the edit path minus the re-insert: drop this session so every metric
-                    // recomputes immediately as if the night were never recorded, durably tombstoned so a
-                    // re-detect doesn't bring it back, then re-score + refresh exactly like an edit. (#68)
-                    // #65: the returned snapshot lets the user UNDO within a few seconds. It restores the
-                    // deleted row into its ORIGINAL namespace and lifts the tombstone.
-                    let snapshot = await repo.deleteSleepSession(detectedStartTs: edit.detectedStartTs,
-                                                                 endTs: edit.wakeTs)
-                    await intelligence.analyzeRecent()
-                    await repo.refresh()
-                    // `edit.bedTs` is the effective (displayed) onset, so the banner shows the same clock
-                    // time the user saw for this night.
-                    if let snapshot { presentSleepUndo(snapshot, displayStart: edit.bedTs, windowEnd: edit.wakeTs) }
-                })
-            }
-            // Manually add a missed nap (#508): same picker, but the chosen window is staged from raw and
-            // stored as its OWN separate session — never folded into main sleep (which would mislabel the
-            // awake daytime gap as light sleep).
-            .sheet(isPresented: $showSleepCustomize) {
-                SleepCustomizationSheet(
-                    sectionOrderRaw: $sleepSectionOrderRaw,
-                    hiddenSectionsRaw: $sleepHiddenSectionsRaw
-                )
-            }
-            .sheet(item: $addNap) { seed in
-                SleepTimeEditor(bedTs: seed.bedTs, wakeTs: seed.wakeTs,
-                                title: "Add a nap",
-                                blurb: "Pick when the nap started and ended. NOOP stages it from your data as its own session, separate from the night's sleep.",
-                                bedLabel: "Nap started", wakeLabel: "Nap ended") { startTs, endTs in
-                    await repo.addManualNap(startTs: startTs, endTs: endTs)
-                    // Re-score so the day's aggregates pick up the new session, exactly like an edit.
-                    await intelligence.analyzeRecent()
-                    await repo.refresh()
-                }
             }
         }
-        // The wake-buzz sheet hangs off the SCAFFOLD, deliberately NOT off the content `Group` that
-        // carries the three sheets above it. That Group is the worst place in this file to anchor a
+        // Load EVERY sleep block across BOTH sources (un-deduplicated) so the hero's ◀/▶ can
+        // browse split-sleep days the dashboard collapses — including Bluetooth-only nights,
+        // whose blocks live under the computed source. Re-runs whenever a sync/import bumps
+        // refreshSeq; snaps back to the newest day and rebuilds the model so offset 0 reflects
+        // the freshly-loaded blocks. (#170)
+        .task(id: repo.refreshSeq) {
+            allSessions = await repo.allSleepSessions()
+            // Load the learned habitual midsleep the engine used, so the main-night pick aligns to it
+            // (a shift/late sleeper) instead of only the cold-start band. nil under threshold. (#547)
+            habitualMidsleepSec = await repo.habitualMidsleepSec()
+            // Per-epoch motion for every block (#407), keyed by detected start. mergeDay reads only the
+            // already-resolved group's entries — this just pre-fetches them all so the model build is sync.
+            motionByStart = await repo.sessionMotions(sessions: allSessions)
+            // The Rest confidence tiers the engine persisted beside each day's score (on-device only;
+            // an imported WHOOP score is WHOOP's own and carries no tier here).
+            let tiers = await repo.series(key: ScoreConfidence.SeriesKey.rest,
+                                          source: repo.deviceId + "-noop", days: 400)
+            var tierMap: [String: ScoreConfidence] = [:]
+            for point in tiers {
+                if let tier = ScoreConfidence.from(ordinal: point.value) { tierMap[point.day] = tier }
+            }
+            restTierByDay = tierMap
+            nightOffset = 0
+            navNight = nil
+            modelKey = dataKey
+            navDaysCache = SleepModel.navDays(navSessions: navSessions)
+            model = buildModel()
+        }
+        .sheet(item: $wakeEdit) { edit in
+            // The night's RECORDED coverage for the #940 guards: from the immutable detected
+            // onset (where the strap actually saw the night; an earlier hand-set onset widens
+            // it) through the current wake. A corrected window that abandons this range has no
+            // data to stage from, so the editor confirms the move instead of silently creating
+            // a phantom night.
+            let coverageLo = min(edit.detectedStartTs, edit.bedTs)
+            SleepTimeEditor(bedTs: edit.bedTs, wakeTs: edit.wakeTs,
+                            coverage: coverageLo...max(edit.wakeTs, coverageLo + 1),
+                            suppressesReDetection: !edit.userEdited,
+                            onSave: { newBedTs, newWakeTs in
+                await repo.editSleepTimes(detectedStartTs: edit.detectedStartTs, oldEndTs: edit.wakeTs,
+                                          storedStagesJSON: edit.stagesJSON,
+                                          newStartTs: newBedTs, newEndTs: newWakeTs)
+                // Re-score the day so the dashboard aggregates (Rest / recovery) honor the corrected
+                // sleep window, not just the Sleep tab's session view; then refresh the read cache.
+                await intelligence.analyzeRecent()
+                await repo.refresh()
+            }, onDelete: {
+                // Delete = the edit path minus the re-insert: drop this session so every metric
+                // recomputes immediately as if the night were never recorded, durably tombstoned so a
+                // re-detect doesn't bring it back, then re-score + refresh exactly like an edit. (#68)
+                // #65: the returned snapshot lets the user UNDO within a few seconds. It restores the
+                // deleted row into its ORIGINAL namespace and lifts the tombstone.
+                let snapshot = await repo.deleteSleepSession(detectedStartTs: edit.detectedStartTs,
+                                                             endTs: edit.wakeTs)
+                await intelligence.analyzeRecent()
+                await repo.refresh()
+                // `edit.bedTs` is the effective (displayed) onset, so the banner shows the same clock
+                // time the user saw for this night.
+                if let snapshot { presentSleepUndo(snapshot, displayStart: edit.bedTs, windowEnd: edit.wakeTs) }
+            })
+        }
+        // Manually add a missed nap (#508): same picker, but the chosen window is staged from raw and
+        // stored as its OWN separate session — never folded into main sleep (which would mislabel the
+        // awake daytime gap as light sleep).
+        .sheet(isPresented: $showSleepCustomize) {
+            SleepCustomizationSheet(
+                sectionOrderRaw: $sleepSectionOrderRaw,
+                hiddenSectionsRaw: $sleepHiddenSectionsRaw
+            )
+        }
+        .sheet(item: $addNap) { seed in
+            SleepTimeEditor(bedTs: seed.bedTs, wakeTs: seed.wakeTs,
+                            title: "Add a nap",
+                            blurb: "Pick when the nap started and ended. NOOP stages it from your data as its own session, separate from the night's sleep.",
+                            bedLabel: "Nap started", wakeLabel: "Nap ended") { startTs, endTs in
+                await repo.addManualNap(startTs: startTs, endTs: endTs)
+                // Re-score so the day's aggregates pick up the new session, exactly like an edit.
+                await intelligence.analyzeRecent()
+                await repo.refresh()
+            }
+        }
+        // The wake-buzz sheet hangs off the SCAFFOLD, deliberately NOT off the content `Group` (which
+        // carried the three sheets above it until they moved here too). That Group is the worst place to anchor a
         // presenter: it is a `Group` (a modifier on one is applied per CHILD, and the `emptyState` branch
         // is three children, not one), it wraps an `if let resolved` / `else emptyState` conditional whose
         // branch swaps the instant the night finishes loading, and the whole thing is a child of the

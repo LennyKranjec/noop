@@ -172,28 +172,34 @@ struct CompareView: View {
 
     var body: some View {
         ScreenScaffold(title: "Compare", subtitle: "Overlay signals, draw conclusions.",
-                       // PERF (scroll): lazy column — byte-identical layout (LazyVStack == eager VStack
-                       // alignment/spacing/header). The content is one inner eager VStack; no staggered
-                       // reveals, and the only GeometryReaders are chart-local (.chartOverlay plot rects),
-                       // so nothing depends on eager layout of the scroll column.
+                       // PERF (scroll): lazy column — same alignment/spacing/header as the eager VStack. The
+                       // content sits in a `Group`, which is transparent to the LazyVStack, so each section
+                       // is its own lazy row (the correlation scan is only built once it scrolls in). No
+                       // staggered reveals, and the only GeometryReaders are chart-local (.chartOverlay plot
+                       // rects), so nothing depends on eager layout of the scroll column. Each section past
+                       // the first tops the scaffold's 20 pt up to `sectionGap`, the gap it had before.
                        lazy: true,
                        // Liquid finish: the day-of-sky backdrop carries the liquid atmosphere across the
                        // analysis tabs, exactly like Today and the batch-1 screens.
                        topBackground: liquidScaffoldSky()) {
-            VStack(alignment: .leading, spacing: NoopMetrics.sectionGap) {
+            Group {
                 metricSection
 
                 if selected.count < minSelection {
                     ComingSoon(what: "Compare needs at least two metrics with history. Import your WHOOP export in Data Sources first.")
+                        .padding(.top, NoopMetrics.sectionGap - 20)
                 } else {
                     let series = activeSeries
                     if series.allSatisfy({ $0.rows.isEmpty }) {
                         ComingSoon(what: loadedOnce
                             ? "No data for these metrics in \(range.phrase). Widen the range or pick metrics you've logged."
                             : "Reading your history…")
+                            .padding(.top, NoopMetrics.sectionGap - 20)
                     } else {
                         overlaySection(series)
+                            .padding(.top, NoopMetrics.sectionGap - 20)
                         correlationSection(series)
+                            .padding(.top, NoopMetrics.sectionGap - 20)
                     }
                 }
             }

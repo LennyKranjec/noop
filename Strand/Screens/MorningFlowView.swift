@@ -524,6 +524,8 @@ final class DailyBriefModel: ObservableObject {
     @Published private(set) var summary: String?
     @Published private(set) var writing = false
     @Published private(set) var summaryUnavailable = false
+    /// Learn's study guideline for today, nil for a wearer who has never used Learn. See `studyCard`.
+    @Published private(set) var studyHours: StudyBudget?
 
     private var prepared = false
 
@@ -604,10 +606,27 @@ final class DailyBriefModel: ObservableObject {
         // WHOOP's own night first, as everywhere else: it may have held the strap overnight.
         charge = await repo.whoopCloudDay(today)?.recovery ?? own.charge ?? row?.recovery
         rest = await repo.whoopCloudSleepScore(day: today) ?? own.rest
+        studyHours = Self.studyBudget(repo: repo, today: today, charge: charge)
 
         let yesterdayKey = Repository.localDayKey(Date().addingTimeInterval(-86_400))
         let prev = repo.days.first { $0.day == yesterdayKey }
         metrics = Self.metrics(today: row, yesterday: prev)
+    }
+
+    /// Learn's guideline for today from last night's sleep, the week's sleep and Charge — no Effort yet in
+    /// the morning, nothing studied yet. Folds any finished study days into the capacity first. Nil when the
+    /// wearer has never used Learn.
+    private static func studyBudget(repo: Repository, today: String, charge: Double?) -> StudyBudget? {
+        let log = StudySessionLog.shared
+        guard !log.sessions.isEmpty else { return nil }
+        let store = StudyCalibrationStore.shared
+        store.recalibrate(sessions: log.sessions, today: today)
+        let fromKey = Repository.localDayKey(Date().addingTimeInterval(-6 * 86_400))
+        let sleep = LearnDayContextLoader.sleepFigures(days: repo.days, today: repo.today, fromKey: fromKey,
+                                                       toKey: today)
+        let context = StudyDayContext(sleepLastNightHours: sleep.last, sleepMean7Hours: sleep.mean7,
+                                      charge: charge, effortToday: nil, studiedTodayMinutes: 0)
+        return store.budget(context: context)
     }
 
     static func metrics(today: DailyMetric?, yesterday: DailyMetric?) -> [Metric] {
@@ -708,6 +727,7 @@ struct DailyBriefView: View {
                     EnergyCheckInPrompt(slot: .morning, question: "How much energy do you have this morning?")
                     if !model.metrics.isEmpty { metricsGrid }
                     summaryCard
+                    if let study = model.studyHours { studyCard(study) }
                     daylightCard
                 }
                 .padding(.horizontal, TelosSpace.xl)
@@ -959,6 +979,43 @@ struct DailyBriefView: View {
         .padding(TelosSpace.l)
         .frame(maxWidth: .infinity, alignment: .leading)
         .diagCard()
+    }
+
+    /// Learn's study guideline for today, in the daylight card's register. Only for a wearer who has used
+    /// Learn (`DailyBriefModel.studyHours` is nil otherwise).
+    private func studyCard(_ budget: StudyBudget) -> some View {
+        HStack(alignment: .top, spacing: TelosSpace.m) {
+            Image(systemName: "book.fill")
+                .font(TelosType.title2)
+                .foregroundStyle(TelosColor.violetInk)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: TelosSpace.xs) {
+                Text(verbatim: "Study today: about " + LearnFormat.hours(budget.totalHours))
+                    .font(TelosType.diagnosticS)
+                    .foregroundStyle(TelosColor.diagText)
+                    .fixedSize(horizontal: false, vertical: true)
+                Text(verbatim: Self.studyDetail(budget))
+                    .font(TelosType.subhead)
+                    .foregroundStyle(TelosColor.diagMuted)
+                    .fixedSize(horizontal: false, vertical: true)
+                Text("A guideline from your sleep, today's load and your feedback")
+                    .font(TelosType.caption)
+                    .foregroundStyle(TelosColor.diagMuted)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .padding(TelosSpace.l)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .diagCard()
+    }
+
+    /// The factors that lowered today's guideline, or that none did; plus the calibration note.
+    private static func studyDetail(_ budget: StudyBudget) -> String {
+        var text: String = budget.factors.isEmpty
+            ? "No reductions today."
+            : budget.factors.map { $0.label }.joined(separator: " \u{00B7} ") + "."
+        if budget.calibrating { text += " Still calibrating to you." }
+        return text
     }
 
     private var daylightCard: some View {

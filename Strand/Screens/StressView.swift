@@ -92,6 +92,9 @@ struct StressView: View {
     @State private var stressIndex: StressIndex.Components?
     /// Frequency-domain HRV bands (LF / HF / LF-HF / total power).
     @State private var freqHRV: HRVFreqDomain.Bands?
+    /// What the daytime read above was last computed from. A refresh whose key matches skips the read
+    /// entirely: same day, same heart rate, same result. Nil means "cannot tell", which always reloads.
+    @State private var daytimeKey: DaytimeReadKey?
 
     /// Cached StressModel + the input signature it was built from. Rebuilding the
     /// model is expensive (z-score derivation + per-day date parsing over the full
@@ -102,9 +105,9 @@ struct StressView: View {
 
     var body: some View {
         ScreenScaffold(title: title, subtitle: subtitle,
-                       // PERF (scroll): lazy column — byte-identical layout (LazyVStack == eager VStack
-                       // alignment/spacing/header). The content is one inner eager VStack, so the staggered
-                       // section reveal is unchanged; this only defers building that stack until it scrolls in.
+                       // PERF (scroll): lazy column — same alignment/spacing/header as the eager VStack. The
+                       // content's sections are each their own lazy row (`content` wraps them in a Group, not
+                       // a stack), so the cards further down are only built once they scroll in.
                        lazy: true,
                        // The day-of-sky liquid backdrop, matching Today / Health / Live / Sleep / Trends: a
                        // fixed, full-bleed time-of-day sky behind the scroll content (does not scroll), so the
@@ -123,7 +126,29 @@ struct StressView: View {
         .onChangeCompat(of: repo.days) { _ in rebuildModelIfNeeded() }
         // Not re-run on each return to the Focus tab when nothing changed (`reloadTask`).
         .reloadTask(id: repo.refreshSeq) { await load() }
+        // The sustained-stress suggestion and the Breathe row open the existing Breathe trainer in a
+        // sheet — in-app and passive (no alert / notification), inheriting the app environment. Hung on
+        // the scaffold, not on a section: the sections are lazy rows now, and a row scrolled out of the
+        // column would take a presenter attached to it along.
+        .sheet(isPresented: $showBreathe) {
+            NavigationStack {
+                BreathingView()
+                    .toolbar {
+                        ToolbarItem {
+                            Button("Done") { showBreathe = false }
+                        }
+                    }
+            }
+            #if os(macOS)
+            .frame(width: 520, height: 760)
+            #endif
+        }
     }
+
+    /// The scaffold's lazy column spaces its rows 20 pt apart; the sections used to sit in their own
+    /// stack at `NoopMetrics.sectionSpacing`. Each section past the hero adds the difference on top, so
+    /// flattening them into lazy rows keeps the gaps they had.
+    private static let sectionSpacingTopUp: CGFloat = max(0, NoopMetrics.sectionSpacing - 20)
 
     private func load() async {
         storedSeries = await repo.series(key: "stress", source: "my-whoop")
@@ -141,6 +166,21 @@ struct StressView: View {
         let from = Int(startOfDay.timeIntervalSince1970)
         let to = Int(Date().timeIntervalSince1970)
         let tz = TimeZone.current.secondsFromGMT(for: Date())
+        let personalBaselineEnabled = PuffinExperiment.stressPersonalBaselineEnabled
+
+        // PERF: every sync bumps `refreshSeq`, and most of them bring no new heart rate for today. The
+        // fingerprint is a COUNT and a MAX on an indexed column (the stress widget's change detector,
+        // `StressDayCurve`), so an unchanged day costs one cheap query instead of three 200k-row reads
+        // and a full re-score landing mid-scroll. Only on the default day-relative lens: the personal
+        // baseline also reads the last 30 days, which a backfill can change without touching today.
+        var key: DaytimeReadKey? = nil
+        if !personalBaselineEnabled {
+            if let fingerprint = await repo.hrFingerprint(from: from, to: to) {
+                key = DaytimeReadKey(dayStart: from, tz: tz,
+                                     hrCount: fingerprint.count, hrMaxTs: fingerprint.maxTs)
+            }
+        }
+        if let key, key == daytimeKey { return }
 
         let hr = await repo.hrSamples(from: from, to: to, limit: 200_000)
         // Too few HR samples: empty the timeline AND clear the advanced readouts in lockstep. Without this
@@ -150,6 +190,7 @@ struct StressView: View {
             daytime = .empty
             stressIndex = nil
             freqHRV = nil
+            daytimeKey = key
             return
         }
         let rr = await repo.rrIntervals(from: from, to: to, limit: 200_000)
@@ -165,27 +206,47 @@ struct StressView: View {
         // chooseable lens, not a silent default. The mode is resolved only AFTER the HR-count guard above,
         // so the trailing-history reads are never paid on a day with no scorable timeline — and are never
         // paid at all while the toggle is OFF (the default), keeping the read byte-identical to before.
-        let mode = PuffinExperiment.stressPersonalBaselineEnabled
+        let mode = personalBaselineEnabled
             ? await daytimeScoringMode(startOfToday: startOfDay)
             : .dayRelative
-        if case .baselineRelative = mode { daytimeUsesPersonalBaseline = true }
-        else { daytimeUsesPersonalBaseline = false }
-        // includeTimeline: the SLIDING read, so the screen's line moves in half-hours instead of
-        // stepping through whole clock hours (#2144). The scored unit is still a full hour; this only
-        // decides how often that hour is re-read, so a thin ten minutes costs the windows that overlap
-        // it rather than a whole hour of chart. The Today card and the widget have always asked for
-        // this; the screen people actually study was the one still stepping. Twin of the Kotlin change.
-        daytime = DaytimeStress.analyze(hr: hr, rr: rr, gravity: gravity, tzOffsetSeconds: tz, mode: mode,
-                                        includeTimeline: true)
+        let usesPersonalBaseline: Bool
+        if case .baselineRelative = mode { usesPersonalBaseline = true }
+        else { usesPersonalBaseline = false }
 
-        // ADDITIVE advanced readouts, computed on-demand from the SAME `rr` (no extra fetch, no
-        // DB / schema change, and no effect on the 0..3 score above). Each engine returns nil when
-        // its own gate is not met (Baevsky needs >= 20 clean beats; freq-HRV needs >= 60 s span),
-        // in which case its row is simply hidden.
-        // F8: the MEDIAN of today's 5-minute windows, not one histogram over midnight → now — pooling
-        // the night, workouts and rest into one R-R distribution measured the day's HR spread, not rigidity.
-        stressIndex = StressIndex.medianWindowComponents(rr: rr)
-        freqHRV = HRVFreqDomain.freqDomain(rr: rr)
+        // PERF (scroll): scored OFF the main actor, the way `StressDayCurve` scores the same day. This
+        // view is @MainActor, so bucketing up to 200k HR / R-R / gravity samples and running the FFT
+        // here held the main thread, and a sync bumping `refreshSeq` landed that stall mid-scroll. The
+        // samples are Sendable value arrays, so the hop retains rather than copies them.
+        // `.userInitiated`: the person is looking at this screen and waiting for it to fill.
+        let read = await runUnescalated(priority: .userInitiated) {
+            DaytimeReadResult(
+                // includeTimeline: the SLIDING read, so the screen's line moves in half-hours instead of
+                // stepping through whole clock hours (#2144). The scored unit is still a full hour; this
+                // only decides how often that hour is re-read, so a thin ten minutes costs the windows
+                // that overlap it rather than a whole hour of chart. The Today card and the widget have
+                // always asked for this; the screen people actually study was the one still stepping.
+                // Twin of the Kotlin change.
+                daytime: DaytimeStress.analyze(hr: hr, rr: rr, gravity: gravity, tzOffsetSeconds: tz,
+                                               mode: mode, includeTimeline: true),
+                // ADDITIVE advanced readouts, computed on-demand from the SAME `rr` (no extra fetch, no
+                // DB / schema change, and no effect on the 0..3 score above). Each engine returns nil
+                // when its own gate is not met (Baevsky needs >= 20 clean beats; freq-HRV needs >= 60 s
+                // span), in which case its row is simply hidden.
+                // F8: the MEDIAN of today's 5-minute windows, not one histogram over midnight → now —
+                // pooling the night, workouts and rest into one R-R distribution measured the day's HR
+                // spread, not rigidity.
+                stressIndex: StressIndex.medianWindowComponents(rr: rr),
+                freqHRV: HRVFreqDomain.freqDomain(rr: rr))
+        }
+        // A newer refresh (or the view leaving) cancelled this run while it was scoring: drop the
+        // result rather than let it land over a fresher one. The key stays unset, so the next run reads.
+        guard !Task.isCancelled else { return }
+        // All four together, after the hop, so the caption never describes a timeline it is not under.
+        daytimeUsesPersonalBaseline = usesPersonalBaseline
+        daytime = read.daytime
+        stressIndex = read.stressIndex
+        freqHRV = read.freqHRV
+        daytimeKey = key
     }
 
     /// Trailing local days folded into the personal daytime baselines the `.baselineRelative` mode
@@ -233,11 +294,15 @@ struct StressView: View {
             let dayHR = await repo.hrSamples(from: from, to: to, limit: 200_000)
             guard !dayHR.isEmpty else { continue }   // unworn day — no floor to learn, skip the R-R read
             let dayRR = await repo.rrIntervals(from: from, to: to, limit: 200_000)
-            aggregates.append(
-                DaytimeStress.dayDaytimeAggregate(
-                    hr: dayHR, rr: dayRR, tzOffsetSeconds: dayTz,
-                    wakeWindow: Self.wakeWindow(dayStart: dayStart, timings: timings, calendar: cal))
-            )
+            let window = Self.wakeWindow(dayStart: dayStart, timings: timings, calendar: cal)
+            // PERF (scroll): each day's reduction runs OFF the main actor, one day at a time, so a
+            // month of samples is never bucketed on the main thread and still only one day's streams
+            // are alive at once (#2107).
+            let aggregate = await runUnescalated(priority: .userInitiated) {
+                DayAggregate(DaytimeStress.dayDaytimeAggregate(
+                    hr: dayHR, rr: dayRR, tzOffsetSeconds: dayTz, wakeWindow: window))
+            }
+            aggregates.append((hr: aggregate.hr, rmssd: aggregate.rmssd))
         }
         return DaytimeStress.scoringModeFromAggregates(aggregates)
     }
@@ -280,7 +345,14 @@ struct StressView: View {
 
     @ViewBuilder
     private func content(_ model: StressModel) -> some View {
-        VStack(alignment: .leading, spacing: NoopMetrics.sectionSpacing) {
+        // PERF (scroll): a `Group`, not a `VStack`. A Group is transparent to the scaffold's LazyVStack,
+        // so every section below is its OWN lazy row and the timeline, the trend chart and the
+        // methodology card are only built when they scroll in. One wrapping VStack was a single row,
+        // which built all of them up-front and defeated `lazy: true`. The 4 pt each section adds on top
+        // (`sectionSpacingTopUp`) restores the old `sectionSpacing` gap over the scaffold's 20 pt.
+        // Only the first two rows keep the staggered reveal: they are on screen at open. A lazy row
+        // further down first appears while the column is scrolling, so its reveal would animate mid-scroll.
+        Group {
 
             // 1. HERO — the 0–3 dial reading a WORD (H1d), one plain-English line, the number only in the
             //    provenance row, and the live ten-minute read beneath.
@@ -288,16 +360,20 @@ struct StressView: View {
                 .staggeredAppear(index: 0)
 
             // 1a. Breathing entry (§6.10) + the pre-session RMSSD trend (S4; self-hides with no sessions).
-            breatheEntry
-                .staggeredAppear(index: 1)
-            BreathPreRmssdTrendCard()
+            //     Kept as one row in its own stack so a hidden trend card adds no gap, exactly as before.
+            VStack(alignment: .leading, spacing: NoopMetrics.sectionSpacing) {
+                breatheEntry
+                    .staggeredAppear(index: 1)
+                BreathPreRmssdTrendCard()
+            }
+            .padding(.top, Self.sectionSpacingTopUp)
 
             // 1b. ADVANCED HRV readouts (additive, on-demand). A separate, clearly-labelled card
             //     that appears only when at least one engine returned a value. It sits BELOW the
             //     hero and never alters the hero, the markers or the timeline.
             if hasAdvancedReadouts {
                 advancedReadoutsCard()
-                    .staggeredAppear(index: 1)
+                    .padding(.top, Self.sectionSpacingTopUp)
             }
 
             // 2. Today's numbers — uniform tiles in one grid.
@@ -305,37 +381,22 @@ struct StressView: View {
                 SectionHeader("Today", overline: "Markers", trailing: String(localized: "vs 30-day baseline"))
                 tileGrid(model)
             }
-            .staggeredAppear(index: 1)
+            .padding(.top, Self.sectionSpacingTopUp)
 
             // 3. Today's intraday timeline — when in the day stress ran high, + a
             //    passive Breathe suggestion when the recent hours stay elevated.
             if let daytime, !daytime.scored.isEmpty {
                 daytimeSection(daytime)
-                    .staggeredAppear(index: 2)
+                    .padding(.top, Self.sectionSpacingTopUp)
             }
 
             // 4. Trend over the chosen window.
             trendSection(model)
-                .staggeredAppear(index: 3)
+                .padding(.top, Self.sectionSpacingTopUp)
 
             // 5. Transparency — how the number is built.
             methodologyCard(model)
-                .staggeredAppear(index: 4)
-        }
-        // The sustained-stress suggestion opens the existing Breathe trainer in a sheet —
-        // in-app and passive (no alert / notification), inheriting the app environment.
-        .sheet(isPresented: $showBreathe) {
-            NavigationStack {
-                BreathingView()
-                    .toolbar {
-                        ToolbarItem {
-                            Button("Done") { showBreathe = false }
-                        }
-                    }
-            }
-            #if os(macOS)
-            .frame(width: 520, height: 760)
-            #endif
+                .padding(.top, Self.sectionSpacingTopUp)
         }
     }
 
@@ -993,6 +1054,38 @@ private struct StressInputs: Equatable {
     init(days: [DailyMetric], stored: [(day: String, value: Double)]) {
         self.days = days
         self.stored = stored.map { StoredPoint(day: $0.day, value: $0.value) }
+    }
+}
+
+// MARK: - Daytime read (cache key + off-main results)
+
+/// The inputs today's daytime read depends on, on the default day-relative lens: the local day, the
+/// UTC offset it is read in, and the cheap heart-rate fingerprint (`Repository.hrFingerprint`). Equal
+/// keys mean nothing that read could see has moved, so the screen keeps what it already shows.
+private struct DaytimeReadKey: Equatable {
+    let dayStart: Int
+    let tz: Int
+    let hrCount: Int
+    let hrMaxTs: Int
+}
+
+/// Everything `StressView.loadDaytime` scores off the main actor, handed back in one Sendable value
+/// so the timeline and both advanced readouts land together on the main actor.
+private struct DaytimeReadResult: Sendable {
+    let daytime: DaytimeStress.Result
+    let stressIndex: StressIndex.Components?
+    let freqHRV: HRVFreqDomain.Bands?
+}
+
+/// One past day's daytime aggregate (`DaytimeStress.dayDaytimeAggregate`), as a named Sendable value
+/// so it can come back from the off-main hop in `StressView.daytimeScoringMode`.
+private struct DayAggregate: Sendable {
+    let hr: Double?
+    let rmssd: Double?
+
+    init(_ value: (hr: Double?, rmssd: Double?)) {
+        self.hr = value.hr
+        self.rmssd = value.rmssd
     }
 }
 

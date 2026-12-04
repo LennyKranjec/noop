@@ -33,6 +33,7 @@ enum AppChangelog {
                 "**A morning weigh-in.** After the brief: a scale, today's weight to a tenth of a kilo, or skip.",
                 "**Streak labels fit.** On Today and in the Focus tab.",
                 "**No penalties board without XP.** A small \u{201C}missed\u{201D} count on the quest row opens the same record.",
+                "**Learn.** A study timer in the Focus tab: Pomodoro, deep and adaptive blocks or free start/stop, cues on the strap, heart rate while you study, a short check-in after each session, and a daily study guideline that calibrates to you.",
             ]
         ),
         Release(

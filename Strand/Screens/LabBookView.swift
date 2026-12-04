@@ -57,27 +57,33 @@ struct LabBookView: View {
             subtitle: "Your bloods, BP and body numbers. Kept private, on \(Platform.deviceNounPhrase).",
             onRefresh: { await load() },
             // PERF: the column ends in one `categorySection` per marker category (bloods / BP / body / …),
-            // each carrying its own sparkline-bearing cards. The LazyVStack path builds the off-screen
-            // categories on demand — byte-identical layout — so a logbook with many categories doesn't
-            // render every section + sparkline up-front.
+            // each carrying its own sparkline-bearing cards. The content sits in a `Group`, which is
+            // transparent to the LazyVStack, so each card and category is its own lazy row and the
+            // off-screen categories are built on demand. Each row past the first tops the scaffold's
+            // 20 pt up to `sectionGap`, the gap it had in the old inner stack.
             lazy: true,
             // Liquid finish: the day-of-sky backdrop, so Lab Book sits in the same liquid atmosphere as
             // Today and the other analysis screens.
             topBackground: liquidScaffoldSky()
         ) {
-            VStack(alignment: .leading, spacing: NoopMetrics.sectionGap) {
+            Group {
                 headerCard
                 importCard
+                    .padding(.top, NoopMetrics.sectionGap - 20)
                 if !loaded {
                     ComingSoon(what: "Reading your logbook…", symbol: "books.vertical")
+                        .padding(.top, NoopMetrics.sectionGap - 20)
                 } else if markers.isEmpty {
                     emptyState
+                        .padding(.top, NoopMetrics.sectionGap - 20)
                 } else {
                     ForEach(orderedCategories, id: \.self) { category in
                         categorySection(category)
+                            .padding(.top, NoopMetrics.sectionGap - 20)
                     }
                 }
                 disclaimerNote
+                    .padding(.top, NoopMetrics.sectionGap - 20)
             }
         }
         .task(id: repo.refreshSeq) { await load() }
@@ -611,18 +617,24 @@ private struct MarkerDetailView: View {
                        subtitle: readings.count == 1 ? "1 reading · your own entries"
                                                      : "\(readings.count) readings · your own entries",
                        // PERF: chart + full-history column (a trend Sparkline, the compare card, then a
-                       // row-per-reading history list). The LazyVStack path builds the off-screen history
-                       // rows on demand — byte-identical layout — so a marker with many readings doesn't
-                       // materialise its whole list before the trend chart is on screen.
+                       // row-per-reading history list). The sections sit in a `Group`, which is transparent
+                       // to the LazyVStack, so each is its own lazy row and the history list is built only
+                       // once it scrolls in. Each row past the first tops the scaffold's 20 pt up to
+                       // `sectionGap`, the gap it had in the old inner stack.
                        lazy: true) {
-            VStack(alignment: .leading, spacing: NoopMetrics.sectionGap) {
+            Group {
                 trendSection
-                if !numericReadings.isEmpty { compareSection }
+                if !numericReadings.isEmpty {
+                    compareSection
+                        .padding(.top, NoopMetrics.sectionGap - 20)
+                }
                 historySection
+                    .padding(.top, NoopMetrics.sectionGap - 20)
                 Text("These are your own numbers shown back to you. NOOP doesn't decide whether any value is normal, high or low.")
                     .font(StrandFont.footnote)
                     .foregroundStyle(StrandPalette.textTertiary)
                     .fixedSize(horizontal: false, vertical: true)
+                    .padding(.top, NoopMetrics.sectionGap - 20)
             }
         }
         #if os(iOS)

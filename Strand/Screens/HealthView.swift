@@ -56,9 +56,14 @@ struct HealthView: View {
 /// is its own leaf owning exactly what it needs, so only the `HeartRateSection` hero re-renders on a ~1 Hz
 /// HR tick — the static sections depend on `repo`/`profile`/`model` snapshots only. Shared by the
 /// history-present path and the first-run live path so the stack is defined once.
+///
+/// PERF (scroll): a `Group`, not a `VStack`. A Group is transparent to the scaffold's LazyVStack, so every
+/// section is its OWN lazy row and the sections below the fold are only built once they scroll in; one
+/// wrapping VStack was a single row that built all of them up-front. Each section past the first tops the
+/// scaffold's 20 pt up to `sectionGap`, the gap it had in that stack (a self-hiding section stays empty).
 private struct HealthSectionsStack: View {
     var body: some View {
-        VStack(alignment: .leading, spacing: NoopMetrics.sectionGap) {
+        Group {
             // Manual "Sync now" + honest sync status (#364). Its own view so the ~1Hz HR stream
             // doesn't re-render it; depends on `live` (connection/backfill state) + `model`.
             SyncStatusSection()
@@ -66,30 +71,38 @@ private struct HealthSectionsStack: View {
             // so the ~1Hz HR stream re-renders only this subtree — the static
             // vitals grid below does not re-render on each HR tick.
             HeartRateSection()
+                .padding(.top, NoopMetrics.sectionGap - 20)
             // Fitness Age (weekly, computed by IntelligenceEngine and read back from the
             // "fitness_age" metricSeries). Its own view depending only on `repo`/`profile`,
             // so the live HR stream never re-renders it.
             FitnessAgeSection()
+                .padding(.top, NoopMetrics.sectionGap - 20)
             // Vitality / Body Age (weekly, computed by IntelligenceEngine from the mortality-
             // hazard model). Its own view depending only on repo/profile.
             VitalitySection()
+                .padding(.top, NoopMetrics.sectionGap - 20)
             // Screen-5 recovery detail: the CONTRIBUTORS to today's recovery as
             // labelled progress bars (HRV / Resting HR / Sleep / Respiratory), each
             // scored against the on-device baseline. Depends only on `repo`.
             RecoveryContributorsSection()
+                .padding(.top, NoopMetrics.sectionGap - 20)
             // The static vitals grid is its own view depending only on `repo`,
             // so it is unaffected by live HR ticks.
             VitalsSection()
+                .padding(.top, NoopMetrics.sectionGap - 20)
             // Honest breathing (HEALTH_V2 S4 / DESIGN_V2 §6.14): the weekly pre-session RMSSD trend.
             // Self-hides until a breathing session is stored.
             BreathPreRmssdTrendCard()
+                .padding(.top, NoopMetrics.sectionGap - 20)
             // v5 skin-temperature suite: the illness "heads-up", body clock, and (opt-in) cycle
             // awareness, each driven by a pure StrandAnalytics engine result the analytics pass
             // computed and AppModel publishes. Its own view depending on `model` + `repo`.
             SkinTempSection()
+                .padding(.top, NoopMetrics.sectionGap - 20)
             // v5 deep-links: the records logbook + the multi-device fused record, reachable
             // from their honest Health home as drill-in rows (not their own destinations).
             HealthHubLinksSection()
+                .padding(.top, NoopMetrics.sectionGap - 20)
         }
     }
 }
@@ -115,7 +128,11 @@ private struct HealthFirstRunContent: View {
     private var hasLiveHR: Bool { displayHR != nil }
 
     var body: some View {
-        Group {
+        // A `VStack` at the scaffold's own 20 pt, not a `Group`: `HealthSectionsStack` is a flat list of
+        // sections now, and a modifier on a Group lands on EVERY member, which would hang one `ModelBpm`
+        // subscription per section. The stack keeps it one; this first-run path is transient, so it stays
+        // eager, laid out exactly as before (20 pt + each section's top-up = `sectionGap`).
+        VStack(alignment: .leading, spacing: 20) {
             if !hasLiveHR {
                 VStack(alignment: .leading, spacing: NoopMetrics.sectionGap) {
                     // Even with no history yet, a freshly-connected strap can be told to sync now (#364) —

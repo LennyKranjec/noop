@@ -819,6 +819,15 @@ final class Repository: ObservableObject {
         _ = try? await store.upsertMetricSeries([MetricPoint(day: day, key: "weight", value: kg)],
                                                 deviceId: Self.manualWeightSource)
     }
+
+    /// Bank Learn's study minutes for `day`: one `study_min` point under the `noop-study` source (a second
+    /// write that day replaces the first). The caller passes the day's total RE-DERIVED from its stored
+    /// sessions (`StudySessionLog`), so a re-save never doubles a day.
+    func upsertStudyMinutes(day: String, minutes: Double) async {
+        guard minutes.isFinite, minutes >= 0, let store = await ensureStore() else { return }
+        _ = try? await store.upsertMetricSeries([MetricPoint(day: day, key: StudySessionLog.key, value: minutes)],
+                                                deviceId: StudySessionLog.source)
+    }
     static let healthConnectSource = "health-connect"
     static let activityFileSource = "activity-file"
 

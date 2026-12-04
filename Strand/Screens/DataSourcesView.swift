@@ -88,30 +88,33 @@ struct DataSourcesView: View {
                        subtitle: "Everything stays on \(Platform.deviceNounPhrase). Bring your history in once, then it's yours.",
                        onRefresh: { await repo.refreshEverything() },
                        // PERF: a ten-card import/source column (WHOOP, Apple Health, Xiaomi, nutrition,
-                       // lifting, activity files, wearables, Oura cloud, broadcast-out, live strap). The LazyVStack
-                       // path is byte-identical layout. The cards stay in their inner VStack(sectionSpacing)
-                       // for pixel-identical spacing, so the lazy win is partial until they're promoted to
-                       // direct children. NOTE: this screen still observes `LiveState` for the broadcaster
+                       // lifting, activity files, wearables, Oura cloud, broadcast-out, live strap). The cards
+                       // sit in a `Group`, which is transparent to the LazyVStack, so each card is its own
+                       // lazy row; each one past the first tops the scaffold's 20 pt up to `sectionSpacing`,
+                       // the gap it had in the old inner stack. Only the first two keep the staggered reveal:
+                       // a lazy row further down first appears mid-scroll, where a reveal would animate.
+                       // NOTE: this screen still observes `LiveState` for the broadcaster
                        // lifecycle binding in onAppear/onDisappear, so a ~1 Hz tick still re-evaluates the
                        // built cards — that observation can't be removed here (see the lane-B2 note).
                        lazy: true) {
-            VStack(alignment: .leading, spacing: NoopMetrics.sectionSpacing) {
+            Group {
                 whoopCard.staggeredAppear(index: 0)
                 // The WHOOP CLOUD, directly under the strap import it complements: the strap gives raw
                 // signal this app scores itself, the cloud gives WHOOP's own scores. Two different
                 // things under one name, so they sit together and each says which it is.
                 WhoopCloudCard().staggeredAppear(index: 1)
-                appleHealthCard.staggeredAppear(index: 2)
-                xiaomiCard.staggeredAppear(index: 3)
-                nutritionCard.staggeredAppear(index: 4)
-                liftingCard.staggeredAppear(index: 5)
-                activityFileCard.staggeredAppear(index: 6)
-                wearableCard.staggeredAppear(index: 7)
+                    .padding(.top, NoopMetrics.sectionSpacing - 20)
+                appleHealthCard.padding(.top, NoopMetrics.sectionSpacing - 20)
+                xiaomiCard.padding(.top, NoopMetrics.sectionSpacing - 20)
+                nutritionCard.padding(.top, NoopMetrics.sectionSpacing - 20)
+                liftingCard.padding(.top, NoopMetrics.sectionSpacing - 20)
+                activityFileCard.padding(.top, NoopMetrics.sectionSpacing - 20)
+                wearableCard.padding(.top, NoopMetrics.sectionSpacing - 20)
                 #if OURA_CLOUD_IMPORT
-                ouraCloudCard.staggeredAppear(index: 8)
+                ouraCloudCard.padding(.top, NoopMetrics.sectionSpacing - 20)
                 #endif
-                broadcastHrCard.staggeredAppear(index: 9)
-                liveCard.staggeredAppear(index: 10)
+                broadcastHrCard.padding(.top, NoopMetrics.sectionSpacing - 20)
+                liveCard.padding(.top, NoopMetrics.sectionSpacing - 20)
             }
         }
         .onAppear {

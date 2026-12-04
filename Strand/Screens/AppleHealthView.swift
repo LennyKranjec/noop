@@ -196,11 +196,10 @@ struct AppleHealthView: View {
         ScreenScaffold(title: "Apple Health", subtitle: spanSubtitle.map { "\($0)" },
                        onRefresh: { await repo.refreshEverything() },
                        // PERF: chart-heavy column (the tile grid plus the heart / activity / body / sleep
-                       // sections, each carrying its own sparklines + metric charts). The LazyVStack path
-                       // is byte-identical layout. NOTE: the populated branch wraps its sections in an
-                       // inner VStack(spacing: sectionGap=22) to preserve the 22pt inter-section spacing
-                       // (the scaffold stack is 20pt), so the lazy win is partial until those sections are
-                       // promoted to direct children — kept as one node here to stay pixel-identical.
+                       // sections, each carrying its own sparklines + metric charts). The populated branch
+                       // wraps its sections in a `Group`, which is transparent to the LazyVStack, so each
+                       // section is its own lazy row; each one past the first tops the scaffold's 20 pt
+                       // up to `sectionGap`, the gap the sections had in their old inner stack.
                        lazy: true) {
             if loaded && !hasAnyData {
                 #if os(iOS)
@@ -222,16 +221,24 @@ struct AppleHealthView: View {
             } else if !loaded {
                 loadingState
             } else {
-                VStack(alignment: .leading, spacing: NoopMetrics.sectionGap) {
+                Group {
                     #if os(iOS)
                     liveSyncCard
                     #endif
                     rangeControl
+                        #if os(iOS)
+                        .padding(.top, NoopMetrics.sectionGap - 20)
+                        #endif
                     tileGrid
+                        .padding(.top, NoopMetrics.sectionGap - 20)
                     heartSection
+                        .padding(.top, NoopMetrics.sectionGap - 20)
                     activitySection
+                        .padding(.top, NoopMetrics.sectionGap - 20)
                     bodySection
+                        .padding(.top, NoopMetrics.sectionGap - 20)
                     sleepSection
+                        .padding(.top, NoopMetrics.sectionGap - 20)
                 }
             }
         }

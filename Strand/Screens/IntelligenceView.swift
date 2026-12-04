@@ -85,9 +85,10 @@ struct IntelligenceView: View {
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 } else {
+                    // No staggered reveal: these are lazy rows below the forecast and explainer cards, so
+                    // they first appear while the column scrolls, where a reveal would animate mid-scroll.
                     ForEach(Array(filtered.enumerated()), id: \.element.id) { index, day in
                         dayCard(day)
-                            .staggeredAppear(index: index)
                     }
                 }
             }

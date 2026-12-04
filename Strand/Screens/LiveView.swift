@@ -100,40 +100,52 @@ struct LiveView: View {
         return ScreenScaffold(
             title: "Live Body Console",
             subtitle: "Current physiology, strap trust, and session controls in one working view.",
+            // PERF (scroll): lazy column. The cards sit in a `Group`, which is transparent to the
+            // LazyVStack, so each is its own lazy row and the cards below the fold are neither built nor
+            // laid out on the snapshot-driven passes until they scroll in. Each card past the first tops
+            // the scaffold's 20 pt up to `sectionGap`, the gap it had in the old inner stack.
+            lazy: true,
             topBackground: liquidScaffoldSky()) {
-            VStack(alignment: .leading, spacing: NoopMetrics.sectionGap) {
+            Group {
                 consoleHeader
                 // Can't-connect-at-all guidance: the strap wiped its bond (firmware update / WHOOP app
                 // re-bond), so connects loop on "Peer removed pairing information". Show the re-pair steps
                 // right here instead of silently retrying. (5/MG firmware reset, 2026-06)
-                if let guide = snap.reconnectGuide { reconnectGuideBanner(guide) }
+                if let guide = snap.reconnectGuide { reconnectGuideBanner(guide).padding(.top, NoopMetrics.sectionGap - 20) }
                 // Bond-refused guidance, shown right here on Live where people actually connect (it
                 // also appears in Settings). A 5/MG strap still bonded to the WHOOP app refuses pairing
                 // with "Encryption is insufficient" — this tells the user to free it and re-pair.
-                if let hint = snap.pairingHint { pairingHintBanner(hint) }
+                if let hint = snap.pairingHint { pairingHintBanner(hint).padding(.top, NoopMetrics.sectionGap - 20) }
                 // Primary Connect affordance, surfaced ABOVE the fold whenever there's no link. The real
                 // Scan & Connect control otherwise lives in `controls` (below the Signal Trust grid), so
                 // an offline user saw only inert copy up top. Gated purely on `!connected`, so it
                 // disappears the instant the radio connects. Shared with macOS — it reuses `scanButton`,
                 // which the wide layout already renders in `controls`.
-                if !snap.connected { offlineConnectCallout }
+                if !snap.connected { offlineConnectCallout.padding(.top, NoopMetrics.sectionGap - 20) }
                 bodyConsole
+                    .padding(.top, NoopMetrics.sectionGap - 20)
                 // Low-bandwidth fallback note (#80): the radio couldn't sustain the WHOOP 4 R10/R11 raw
                 // realtime burst, so live HR is riding the standard BLE Heart-Rate profile instead. Live HR
                 // still works — this is informational, not an error — so it sits right under the readout in
                 // a calm accent treatment rather than the amber warning banners above.
                 if Self.shouldShowStandardHRNote(snap.standardHRMode) {
                     standardHRNote(snap.standardHRMode ?? "")
+                        .padding(.top, NoopMetrics.sectionGap - 20)
                 }
                 signalTrustRail
+                    .padding(.top, NoopMetrics.sectionGap - 20)
                 sessionConsole
+                    .padding(.top, NoopMetrics.sectionGap - 20)
                 // Show the strap picker whenever we're not actively streaming, so a user with both a
                 // WHOOP 4 and a 5/MG can switch between them. (It used to hide once `bonded`, which is
                 // sticky across disconnects — so after the first pairing the picker vanished for good.)
-                if !snap.activeConnection { modelPicker }
+                if !snap.activeConnection { modelPicker.padding(.top, NoopMetrics.sectionGap - 20) }
                 controls
+                    .padding(.top, NoopMetrics.sectionGap - 20)
                 manageDevicesRow
+                    .padding(.top, NoopMetrics.sectionGap - 20)
                 LiveLogCard()
+                    .padding(.top, NoopMetrics.sectionGap - 20)
             }
         }
         // THE PARENT'S ONE SUBSCRIPTION — this screen's entire invalidation budget.
