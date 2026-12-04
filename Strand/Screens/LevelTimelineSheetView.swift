@@ -599,6 +599,17 @@ private struct PartSparkView: View {
             }
             .frame(width: 84, alignment: .leading)
 
+            // THE SCALE (owner, 2026-12): the line's top and bottom, so its height reads as a value.
+            VStack(alignment: .trailing, spacing: 0) {
+                Text(verbatim: "\(Int(partDomain.hi.rounded()))")
+                Spacer(minLength: 0)
+                Text(verbatim: "\(Int(partDomain.lo.rounded()))")
+            }
+            .font(TelosType.scaleNumber)
+            .foregroundStyle(TelosColor.textTertiary)
+            .frame(width: 24, height: 40, alignment: .trailing)
+            .accessibilityHidden(true)
+
             GeometryReader { geo in
                 if values.count >= 2 {
                     ZStack {
@@ -610,6 +621,11 @@ private struct PartSparkView: View {
                                 .frame(height: 1)
                                 .position(x: geo.size.width / 2,
                                           y: (1 - CGFloat((best - partDomain.lo) / max(partDomain.hi - partDomain.lo, 1))) * geo.size.height)
+                        }
+                        VStack(spacing: 0) {
+                            Rectangle().fill(TelosColor.lineSoft).frame(height: TelosStroke.hair)
+                            Spacer(minLength: 0)
+                            Rectangle().fill(TelosColor.lineSoft).frame(height: TelosStroke.hair)
                         }
                         Path { path in
                             for (i, v) in values.enumerated() {
@@ -630,7 +646,7 @@ private struct PartSparkView: View {
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
                 }
             }
-            .frame(height: 28)
+            .frame(height: 40)
 
             Text(verbatim: values.last.map { "\(Int($0.rounded()))" } ?? TelosType.absent)
                 .font(TelosType.numeralXS)

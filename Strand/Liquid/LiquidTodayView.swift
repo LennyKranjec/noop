@@ -1222,8 +1222,12 @@ struct LiquidTodayView: View {
     /// The top of the day's recommended strain band, on WHOOP's scale. Through the ONE target resolution
     /// (`TodayEffortTarget`) the live-workout card and the lock-screen strip also read, so the band lookup
     /// and its placement on the 0–100 axis live in a single place. Same inputs, same result as before.
+    ///
+    /// TODAY'S CHARGE, THE ONE ON THE RING (owner, 2026-12). This read `cloudDay?.recovery` first, which is
+    /// a WHOOP row CARRIED from an earlier day when today has none yet, and skipped the app's own Charge:
+    /// a red Charge on the ring could sit beside yesterday's green ceiling.
     private var optimalStrainCeiling: Double? {
-        TodayEffortTarget.resolve(recovery: cloudDay?.recovery ?? displayDay?.recovery)
+        TodayEffortTarget.resolve(recovery: whoopChargeToday ?? noopCharge ?? displayDay?.recovery)
             .map { Double($0.upper21) }
     }
 

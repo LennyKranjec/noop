@@ -379,12 +379,12 @@ final class AnalyticsEngineTests: XCTestCase {
     }
 
     func testRestCompositeDurationDominatedAndClamped() {
-        // Duration term alone: 8 h asleep vs 8 h need → 1.0 × 0.50 weight = 50, all other
-        // sub-scores 0. Confirms the 0.50 duration weight and that over-need clamps at 1.0.
+        // Full hours with no quality at all: 8 h asleep vs 8 h need, every quality term 0 → the hours'
+        // own share, 75. Confirms the 0.75 duration share and that over-need clamps at 1.0.
         let r = AnalyticsEngine.Rest.composite(
             tstSeconds: 8 * 3600, inBedSeconds: 99_999, efficiency: 0.0,
             restorativeSeconds: 0.0, needHours: 8.0, consistency: 0.0)
-        XCTAssertEqual(r, 50.0, accuracy: 1e-9)
+        XCTAssertEqual(r, 75.0, accuracy: 1e-9)
         // Sleeping well over need does not push duration past 1.0.
         let over = AnalyticsEngine.Rest.composite(
             tstSeconds: 12 * 3600, inBedSeconds: 12 * 3600, efficiency: 1.0,
@@ -402,9 +402,10 @@ final class AnalyticsEngineTests: XCTestCase {
         let withHalf = AnalyticsEngine.Rest.composite(
             tstSeconds: 4 * 3600, inBedSeconds: 5 * 3600, efficiency: 0.8,
             restorativeSeconds: 1 * 3600, needHours: 8.0, consistency: 0.5)
-        // dur 0.5*0.5 + eff 0.2*0.8 + restor 0.2*0.5 = 0.51 over a 0.9 divisor.
-        XCTAssertEqual(withNil, 56.67, accuracy: 0.01)
-        XCTAssertEqual(withHalf, 56.0, accuracy: 1e-9)   // a MEASURED 0.5 still scores, and still divides by 1.0
+        // dur 0.5 × (0.75 + 0.25 × quality); quality (eff 0.2*0.8 + restor 0.2*0.5) / 0.4 = 0.65.
+        XCTAssertEqual(withNil, 45.63, accuracy: 0.01)
+        // A MEASURED 0.5 still scores, and still counts in the divisor: quality 0.31 / 0.5 = 0.62.
+        XCTAssertEqual(withHalf, 45.25, accuracy: 0.01)
         XCTAssertGreaterThan(withNil, withHalf,
                              "an absent term must not be scored at the bottom of the measured range")
     }
@@ -420,20 +421,18 @@ final class AnalyticsEngineTests: XCTestCase {
     }
 
     /// An UNSTAGED night (no deep/REM split) drops the restorative term instead of scoring it zero and
-    /// halving it again through `deepFactor`. 7.5 h asleep at 0.92 efficiency with no regularity yet:
-    /// 87.84 was the audited "drop and renormalise the restorative term only" figure; dropping the absent
-    /// consistency term as well lands at 93.25. The old behaviour scored the same night 70.28 — a 23-point
-    /// deduction for information the night never carried, which then propagated into Charge.
+    /// halving it again through `deepFactor`. 7.5 h asleep at 0.92 efficiency with no regularity yet: the
+    /// quality is the efficiency alone, 0.92, so the night reads 0.9375 × (0.75 + 0.25 × 0.92) = 91.88.
     func testRestCompositeUnstagedNightDropsTheRestorativeTerm() {
         let unstaged = AnalyticsEngine.Rest.composite(
             tstSeconds: 7.5 * 3600, inBedSeconds: 7.5 * 3600 / 0.92, efficiency: 0.92,
             restorativeSeconds: nil, needHours: 8.0, consistency: nil, deepSeconds: nil)
-        XCTAssertEqual(unstaged, 93.25, accuracy: 0.01)
+        XCTAssertEqual(unstaged, 91.88, accuracy: 0.01)
         // Held against the fabricated-zero it replaces: a REAL staged night with genuinely no deep/REM.
         let fabricatedZero = AnalyticsEngine.Rest.composite(
             tstSeconds: 7.5 * 3600, inBedSeconds: 7.5 * 3600 / 0.92, efficiency: 0.92,
             restorativeSeconds: 0, needHours: 8.0, consistency: nil, deepSeconds: 0)
-        XCTAssertEqual(fabricatedZero, 72.53, accuracy: 0.01)
+        XCTAssertEqual(fabricatedZero, 81.09, accuracy: 0.01)
         XCTAssertGreaterThan(unstaged, fabricatedZero,
                              "absent stages must not be penalised like measured-zero stages")
         // Renormalisation only: dropping a term never lets a night score above a perfect one.
@@ -443,10 +442,10 @@ final class AnalyticsEngineTests: XCTestCase {
     /// The renormalisation divisor, stated once so the composite and its trace cannot disagree.
     func testRestWeightSumDropsOnlyTheAbsentTerms() {
         typealias Rest = AnalyticsEngine.Rest
-        XCTAssertEqual(Rest.weightSum(hasRestorative: true, hasConsistency: true), 1.0, accuracy: 1e-9)
-        XCTAssertEqual(Rest.weightSum(hasRestorative: false, hasConsistency: true), 0.8, accuracy: 1e-9)
-        XCTAssertEqual(Rest.weightSum(hasRestorative: true, hasConsistency: false), 0.9, accuracy: 1e-9)
-        XCTAssertEqual(Rest.weightSum(hasRestorative: false, hasConsistency: false), 0.7, accuracy: 1e-9)
+        XCTAssertEqual(Rest.weightSum(hasRestorative: true, hasConsistency: true), 0.5, accuracy: 1e-9)
+        XCTAssertEqual(Rest.weightSum(hasRestorative: false, hasConsistency: true), 0.3, accuracy: 1e-9)
+        XCTAssertEqual(Rest.weightSum(hasRestorative: true, hasConsistency: false), 0.4, accuracy: 1e-9)
+        XCTAssertEqual(Rest.weightSum(hasRestorative: false, hasConsistency: false), 0.2, accuracy: 1e-9)
     }
 
     /// The display / pass-2 path (`composite(daily:)`) must make the SAME distinction: both stages are

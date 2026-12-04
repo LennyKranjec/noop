@@ -34,8 +34,8 @@ final class RestComponentsTests: XCTestCase {
         XCTAssertNil(Rest.hoursVsNeededPct(asleepMin: 420, needHours: 0))
     }
 
-    /// The component is the composite's duration term: a night whose other terms are held fixed moves its
-    /// Rest by exactly wDuration × Δ(hours-vs-needed) while under the need.
+    /// The component is the composite's duration term: under the need, a night whose quality is held fixed
+    /// scores in exact proportion to its hours-vs-needed.
     func testHoursVsNeededMatchesTheCompositesDurationTerm() throws {
         let short = night(asleep: 360), long = night(asleep: 420)
         // Hold restorative + deep shares fixed by scaling the stages with the night.
@@ -46,7 +46,7 @@ final class RestComponentsTests: XCTestCase {
         let b = try XCTUnwrap(Rest.composite(daily: long, needHours: 8, consistency: 0.5))
         let hA = try XCTUnwrap(Rest.hoursVsNeededPct(asleepMin: shortScaled.totalSleepMin, needHours: 8))
         let hB = try XCTUnwrap(Rest.hoursVsNeededPct(asleepMin: long.totalSleepMin, needHours: 8))
-        XCTAssertEqual(b - a, Rest.wDuration * (hB - hA), accuracy: 0.02)   // composite rounds to 2 dp
+        XCTAssertEqual(a / hA, b / hB, accuracy: 0.001)   // composite rounds to 2 dp
     }
 
     // MARK: Restorative / deep

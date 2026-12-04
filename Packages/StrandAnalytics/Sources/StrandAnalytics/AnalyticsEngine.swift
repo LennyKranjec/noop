@@ -1277,10 +1277,64 @@ public enum AnalyticsEngine {
         /// term and renormalises — see `composite`. Nothing in this file reads this constant.
         public static let neutralConsistency: Double = 0.5
 
-        public static let wDuration: Double = 0.50
+        /// THE PART OF REST THE HOURS ALONE DECIDE (owner, 2026-12: "closer to WHOOP"). Rest is the night's
+        /// hours against the need, scaled by its quality: `duration × (wDuration + (1 − wDuration) × quality)`.
+        /// So quality can take at most a quarter off a night, and can never lift a short one: two hours
+        /// against eight read 25 at best, where the old weighted SUM gave such a night 50–60 from a good
+        /// efficiency and stage mix alone, and WHOOP read it 20.
+        public static let wDuration: Double = 0.75
+        /// The quality terms' weights, relative to each other. Their weighted mean is the night's quality.
         public static let wEfficiency: Double = 0.20
         public static let wRestorative: Double = 0.20
         public static let wConsistency: Double = 0.10
+
+        // ── Sleep debt (owner, 2026-12) ───────────────────────────────────────────────────────────────
+        // A short night raises the next night's need, as WHOOP's does: the hours a night falls short of its
+        // need (its own debt included) carry into the next night at `debtCarry`, up to `maxDebtHours`, and a
+        // long night pays them back. Without it a night after a two-hour one was scored against the same
+        // eight hours as any other and read 90.
+
+        /// The share of a night's shortfall carried into the next night's need.
+        public static let debtCarry: Double = 0.5
+        /// The most debt a need ever carries.
+        public static let maxDebtHours: Double = 3.0
+
+        /// The debt (h) carried INTO each night in `sleptHoursByDay` (day key `yyyy-MM-dd` → hours asleep that
+        /// night). A day with no night recorded halves the debt rather than paying or adding to it. Pure.
+        public static func debtHoursByDay(sleptHoursByDay: [String: Double],
+                                          baseNeedHours: Double) -> [String: Double] {
+            var byNumber: [Int: (key: String, hours: Double)] = [:]
+            for (key, hours) in sleptHoursByDay {
+                guard let n = dayNumber(key) else { continue }
+                byNumber[n] = (key, hours)
+            }
+            guard let first = byNumber.keys.min(), let last = byNumber.keys.max() else { return [:] }
+            var out: [String: Double] = [:]
+            var debt = 0.0
+            for n in first...last {
+                let night = byNumber[n]
+                if let night { out[night.key] = debt }
+                if let night, night.hours.isFinite, night.hours > 0 {
+                    debt = min(maxDebtHours, max(0, debtCarry * (debt + baseNeedHours - night.hours)))
+                } else {
+                    debt *= debtCarry
+                }
+            }
+            return out
+        }
+
+        /// A `yyyy-MM-dd` key as a whole day number (Howard Hinnant's days-from-civil), so consecutive
+        /// nights are told apart from a gap without a calendar.
+        static func dayNumber(_ key: String) -> Int? {
+            let parts = key.split(separator: "-", omittingEmptySubsequences: false)
+            guard parts.count == 3, let y0 = Int(parts[0]), let m = Int(parts[1]), let d = Int(parts[2]),
+                  (1...12).contains(m), (1...31).contains(d) else { return nil }
+            let y = m <= 2 ? y0 - 1 : y0
+            let era = (y >= 0 ? y : y - 399) / 400
+            let yoe = y - era * 400
+            let doy = (153 * (m + (m > 2 ? -3 : 9)) + 2) / 5 + d - 1
+            return era * 146_097 + yoe * 365 + yoe / 4 - yoe / 100 + doy
+        }
 
         /// Minimum trailing nights before a personal sleep-need estimate is trusted; below this the
         /// population default is used (cold-start honesty — never learn a need from a few nights).
@@ -1366,9 +1420,9 @@ public enum AnalyticsEngine {
             }
             let consistencyScore: Double? = consistency.map(clamp01)
 
-            // Present terms only, in both the numerator and the divisor.
-            var weighted = wDuration * durationScore + wEfficiency * efficiencyScore
-            var weightSum = wDuration + wEfficiency
+            // QUALITY: the present terms only, in both the numerator and the divisor.
+            var weighted = wEfficiency * efficiencyScore
+            var weightSum = wEfficiency
             if let r = restorativeScore {
                 weighted += wRestorative * r
                 weightSum += wRestorative
@@ -1377,16 +1431,17 @@ public enum AnalyticsEngine {
                 weighted += wConsistency * c
                 weightSum += wConsistency
             }
-            // Duration + efficiency always run, so weightSum ≥ 0.70 and the divide is safe.
-            let normalised = weightSum > 0 ? weighted / weightSum : 0.0
-            // `normalised` is in [0,1]. Scale to [0,100] and round to 2dp.
+            // Efficiency always runs, so weightSum ≥ 0.20 and the divide is safe.
+            let quality = weightSum > 0 ? weighted / weightSum : 0.0
+            // The hours decide; the quality scales them by up to a quarter. In [0,1], scaled to [0,100], 2 dp.
+            let normalised = durationScore * (wDuration + (1.0 - wDuration) * quality)
             return (normalised * 10000.0).rounded() / 100.0
         }
 
-        /// The weights actually scored, given which inputs the night carries. The divisor
-        /// `composite` renormalises by; exposed so the trace can state it. Pure.
+        /// The quality weights actually scored, given which inputs the night carries. The divisor of the
+        /// quality mean in `composite`; exposed so the trace can state it. Pure.
         public static func weightSum(hasRestorative: Bool, hasConsistency: Bool) -> Double {
-            wDuration + wEfficiency
+            wEfficiency
                 + (hasRestorative ? wRestorative : 0)
                 + (hasConsistency ? wConsistency : 0)
         }
@@ -1430,6 +1485,32 @@ public enum AnalyticsEngine {
         /// no regularity signal, the neutral term).
         public static let engineConsistencyKey = "noop.rest.engineConsistency"
 
+        /// UserDefaults key: the sleep debt (h) each recent night was scored with, by day.
+        public static let engineDebtByDayKey = "noop.rest.engineDebtByDay"
+        /// How many nights of debt are kept.
+        static let engineDebtKeptNights = 400
+
+        /// Record the debt an analysis pass scored nights with, over what was recorded before.
+        public static func recordEngineDebt(_ debt: [String: Double], defaults: UserDefaults = .standard) {
+            var all = (defaults.dictionary(forKey: engineDebtByDayKey) as? [String: Double]) ?? [:]
+            all.merge(debt) { _, new in new }
+            if all.count > engineDebtKeptNights {
+                for key in all.keys.sorted().prefix(all.count - engineDebtKeptNights) { all[key] = nil }
+            }
+            defaults.set(all, forKey: engineDebtByDayKey)
+        }
+
+        /// The debt the analysis pass scored `day` with, 0 when none was recorded.
+        public static func engineDebtHours(day: String, _ defaults: UserDefaults = .standard) -> Double {
+            let all = defaults.dictionary(forKey: engineDebtByDayKey) as? [String: Double]
+            return all?[day].map { max(0, min(maxDebtHours, $0)) } ?? 0
+        }
+
+        /// The need `day` was scored against: the recorded need plus that night's debt.
+        public static func engineNeedHours(day: String, _ defaults: UserDefaults = .standard) -> Double {
+            (engineNeedHours(defaults) ?? defaultNeedHours) + engineDebtHours(day: day, defaults)
+        }
+
         /// Record the need/consistency an analysis pass scored with. A nil consistency CLEARS the stored
         /// value, so a thin-history pass reverts readers to the neutral term with it.
         public static func recordEngineInputs(needHours: Double, consistency: Double?,
@@ -1457,7 +1538,7 @@ public enum AnalyticsEngine {
         /// Before the first pass it is exactly the default-argument composite.
         public static func compositeWithEngineInputs(daily d: DailyMetric,
                                                      defaults: UserDefaults = .standard) -> Double? {
-            composite(daily: d, needHours: engineNeedHours(defaults) ?? defaultNeedHours,
+            composite(daily: d, needHours: engineNeedHours(day: d.day, defaults),
                       consistency: engineConsistency(defaults))
         }
     }

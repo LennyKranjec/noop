@@ -3222,7 +3222,7 @@ final class Repository: ObservableObject {
              AnalyticsEngine.Rest.ComponentKey.deepPct:
             return AnalyticsEngine.Rest.componentValue(
                 key: key, daily: d,
-                needHours: AnalyticsEngine.Rest.engineNeedHours() ?? AnalyticsEngine.Rest.defaultNeedHours,
+                needHours: AnalyticsEngine.Rest.engineNeedHours(day: d.day),
                 consistency: nil)
         case "sleep_disturbances": return (d.totalSleepMin ?? 0) > 0 ? d.disturbances.map(Double.init) : nil
         case "steps":            return d.steps.map(Double.init)

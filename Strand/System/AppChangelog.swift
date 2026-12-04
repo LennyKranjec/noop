@@ -7,7 +7,7 @@ enum AppChangelog {
 
     /// Bump this when you add a release below. The "What's New" sheet shows automatically when the
     /// stored last-seen version is behind this. (Decoupled from the bundle version on purpose.)
-    static let currentVersion = "12.1.0"
+    static let currentVersion = "12.1.1"
 
     struct Release: Identifiable {
         let version: String
@@ -19,6 +19,20 @@ enum AppChangelog {
 
     /// Newest first.
     static let releases: [Release] = [
+        Release(
+            version: "12.1.1",
+            title: "Rest that counts the hours, and a smoother Biometrics tab",
+            date: "December 2026",
+            items: [
+                "**Rest is decided by the hours.** Asleep against what you needed, with quality taking off at most a quarter. A short night raises the next night's need, as on WHOOP, and Charge follows.",
+                "**Today's Effort ceiling uses today's Charge,** the one on the ring, never a WHOOP figure carried over from yesterday.",
+                "**The morning brief no longer says STILL NOT IN** when the only thing left is the level that is written half an hour after you woke. It says when.",
+                "**Biometrics scrolls smoothly.** The cards are built as they scroll in, not all at once.",
+                "**Charts with a scale.** The goal charts and the five parts in the Level sheet show their values.",
+                "**Look ahead follows the weeks you pick,** and shows each projection's spread.",
+                "**No penalties board without XP.** A small \u{201C}missed\u{201D} count on the quest row opens the same record.",
+            ]
+        ),
         Release(
             version: "12.1.0",
             title: "A path to every goal, a guided VO₂max test, and a simpler coach",

@@ -279,8 +279,10 @@ struct TrendsView: View {
                 // Rest = the sleep_performance composite — the same number the Today Rest score shows
                 // (#732); see sleepPerfByDay. resolve() still does the windowing/widening.
                 let rest = resolve { sleepPerfByDay[$0.day] }
-                VStack(alignment: .leading, spacing: NoopMetrics.sectionSpacing) {
-                    // The main card list ripples in once on appear (Reduce-Motion safe).
+                    // EVERY CARD IS ITS OWN ROW OF THE LAZY COLUMN (owner, 2026-12: scrolling stuttered here). A
+                    // `Group` is transparent to the `LazyVStack` around it; the `VStack` this sat in was not, so
+                    // the "lazy" column held ONE row and built and laid out every chart at once. The cards near
+                    // the top still ripple in; the ones below the fold just appear, so nothing animates mid-scroll.
                     Group {
                         // THIS WEEK, above the muscle model (DESIGN_V2 §6.14 / HEALTH_V2 S3): the week's
                         // movement plan — aerobic minutes vs range, strength sessions, steps, the day's
@@ -321,25 +323,17 @@ struct TrendsView: View {
                         weekInReview(charge: recovery, effort: strain, rest: rest)
                             .staggeredAppear(index: 4)
                         rangeBar(recovery: recovery)
-                            .staggeredAppear(index: 5)
                         heroRecovery(recovery: recovery)
-                            .staggeredAppear(index: 6)
                         smallMultiples(hrv: hrv, rhr: rhr, strain: strain)
-                            .staggeredAppear(index: 7)
                         // Long-horizon training load (CTL/ATL/TSB). Uses the FULL history, not the
                         // range window — chronic load is inherently a 42-day horizon. Self-hides its
                         // chart behind an honest "needs N more days" state until enough history exists.
                         TrainingLoadCard(days: repo.days)
-                            .staggeredAppear(index: 8)
                         yearStrip
-                            .staggeredAppear(index: 9)
                         exportReportRow
-                            .staggeredAppear(index: 10)
                         // GO DEEPER (§6.4): the deeper screens as one grouped list. They stay in More too.
                         HealthGoDeeperList()
-                            .staggeredAppear(index: 10)
                     }
-                }
             }
         }
         // #436 — present the offline trends-report exporter (range picker + PDF export).

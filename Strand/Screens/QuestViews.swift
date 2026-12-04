@@ -134,7 +134,9 @@ struct QuestStripView: View {
     // It is its own child of the root, so the board appearing or clearing cannot touch the presenter.
     var body: some View {
         VStack(spacing: TelosSpace.s) {
-            if QuestPenaltyBoard.hasContent(ledger: penalties.ledger, today: dayKey) {
+            // NO BOARD WITHOUT THE POINTS (owner, 2026-12): with XP hidden the misses are a count on the
+            // small chip in the row below, which opens the same record.
+            if QuestXP.shown, QuestPenaltyBoard.hasContent(ledger: penalties.ledger, today: dayKey) {
                 QuestPenaltyBoard(ledger: penalties.ledger, today: dayKey) { sheet = .history }
             }
             if Self.hasContent(mode: mode, activeCount: store.active.count, ledgerChip: showsLedgerChip) { row }
@@ -161,6 +163,12 @@ struct QuestStripView: View {
     private var showsLedgerChip: Bool {
         let l = penalties.ledger
         return l.balance != 0 || l.streak > 0 || !l.history(today: dayKey).isEmpty
+            || QuestPenaltyBoard.hasContent(ledger: l, today: dayKey)
+    }
+
+    /// The recent misses the board would list, for the chip while the points are hidden.
+    private var missedCount: Int {
+        QuestXP.shown ? 0 : penalties.ledger.pinned(today: dayKey).count
     }
 
     /// Whether the strip has anything to DRAW.
@@ -185,7 +193,7 @@ struct QuestStripView: View {
                     }
                 }
                 if showsLedgerChip {
-                    QuestLedgerChip(ledger: penalties.ledger) {
+                    QuestLedgerChip(ledger: penalties.ledger, missed: missedCount) {
                         TelosHaptics.play(.select)
                         sheet = .history
                     }

@@ -148,6 +148,19 @@ private struct GoalPathChart: View {
         func px(_ x: Double) -> CGFloat { CGFloat((x - xr.lowerBound) / (xr.upperBound - xr.lowerBound)) * (size.width - 8) + 2 }
         func py(_ y: Double) -> CGFloat { plotH - CGFloat((y - yMin) / (yMax - yMin)) * plotH }
 
+        // THE Y AXIS (owner, 2026-12): three dotted lines with their values at the left edge.
+        for i in 1...3 {
+            let v = yMin + (yMax - yMin) * Double(i) / 4
+            var g = Path()
+            g.move(to: CGPoint(x: 0, y: py(v)))
+            g.addLine(to: CGPoint(x: size.width, y: py(v)))
+            ctx.stroke(g, with: .color(TelosColor.lineSoft), style: StrokeStyle(lineWidth: TelosStroke.hair, dash: [1, 3]))
+            ctx.draw(Text(verbatim: metric.format(v)).font(TelosType.scaleNumber).foregroundColor(TelosColor.textTertiary),
+                     at: CGPoint(x: 2, y: py(v) - 1), anchor: .bottomLeading)
+        }
+        ctx.draw(Text(verbatim: metric.format(path.target)).font(TelosType.scaleNumber).foregroundColor(TelosColor.mint),
+                 at: CGPoint(x: size.width - 2, y: py(path.target) - 2), anchor: .bottomTrailing)
+
         // The goal's level across the whole width, and the two dates on the axis.
         var goal = Path()
         goal.move(to: CGPoint(x: 0, y: py(path.target)))

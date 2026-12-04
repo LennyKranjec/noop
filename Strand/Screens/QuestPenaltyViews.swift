@@ -294,6 +294,8 @@ enum QuestXP {
 /// The game layer at chip size, on the quest row: the balance and the streak. Opens the record.
 struct QuestLedgerChip: View {
     let ledger: QuestLedger
+    /// Recent misses, shown while the points are hidden (the board is not, then).
+    var missed: Int = 0
     let onTap: () -> Void
 
     var body: some View {
@@ -310,6 +312,11 @@ struct QuestLedgerChip: View {
                     Text(verbatim: ledger.balanceText)
                         .font(TelosType.numeralXS)
                         .foregroundStyle(inRed ? TelosColor.critical : TelosColor.textSecondary)
+                }
+                if missed > 0 {
+                    Text(verbatim: "\(missed) missed")
+                        .font(TelosType.numeralXS)
+                        .foregroundStyle(TelosColor.warning)
                 }
                 if ledger.streak > 0 {
                     Image(systemName: "repeat")

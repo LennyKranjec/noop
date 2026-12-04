@@ -200,8 +200,11 @@ struct LookAheadRow: View {
                         .font(TelosType.scaleNumber)
                         .foregroundStyle(TelosColor.textTertiary)
                         .fixedSize(horizontal: false, vertical: true)
+                    // THE CHOSEN HORIZON IS WHAT IS DRAWN (owner, 2026-12): the chart used to carry every band
+                    // whatever was picked, so 4, 8 and 12 weeks looked the same.
                     ProjectionBandChart(metric: metric, currentWeek: p.currentWeek, history: p.window,
-                                        trend: p.bands, plan: plan.projection?.bands ?? [],
+                                        trend: p.bands.filter { $0.weeksAhead <= horizon },
+                                        plan: (plan.projection?.bands ?? []).filter { $0.weeksAhead <= horizon },
                                         historyTint: tint)
                     scenarios(p, plan)
                 }
@@ -269,6 +272,9 @@ struct LookAheadRow: View {
                             .foregroundStyle(TelosColor.textSecondary)
                     }
                 }
+                Text(verbatim: "± " + metric.format((b.high - b.low) / 2) + " " + metric.unit)
+                    .font(TelosType.scaleNumber)
+                    .foregroundStyle(TelosColor.textSecondary)
                 Text("projection for the week of \(b.weekStart)")
                     .font(TelosType.scaleNumber)
                     .foregroundStyle(TelosColor.textTertiary)

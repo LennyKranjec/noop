@@ -286,7 +286,9 @@ public struct YearHeatStrip: View {
                 .fill(StrandPalette.recoveryColor(score))
                 .frame(width: cellSize, height: cellSize)
                 .opacity(isHovered ? 1.0 : (hoverCell == nil ? 1.0 : 0.78))
+                #if os(macOS)
                 .help("\(DateFormatterCache.day.string(from: day.date)) · recovery \(Int(score.rounded()))")
+                #endif
                 // No per-cell a11y element: the whole strip is one collapsed VoiceOver element (see the
                 // `children: .ignore` summary on the body), so per-day detail no longer builds an O(days)
                 // semantics subtree. The `.help` above stays — it's a macOS pointer tooltip, not an a11y node.

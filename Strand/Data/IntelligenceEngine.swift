@@ -2587,6 +2587,21 @@ final class IntelligenceEngine: ObservableObject {
             fresh: scoredNights.map { $0.daily }, ownerByDay: resolvedScoreOwnerByDay,
             nowLocalMidnight: nowLocalMidnight, now: now, scanDays: scanDays,
             strictCanonicalAlias: strictCanonicalAlias)
+        // SLEEP DEBT per night (owner, 2026-12): a short night raises the next night's need. Read from the
+        // nights scored now, then the banked computed rows, then a WHOOP import, for the nights before them.
+        var sleptHoursByDay: [String: Double] = [:]
+        for row in hist { if let m = row.totalSleepMin, m > 0 { sleptHoursByDay[row.day] = m / 60 } }
+        let bankedComputed = (try? await store.dailyMetrics(deviceId: computedId, from: "0000-01-01",
+                                                            to: newestDay)) ?? []
+        for row in bankedComputed { if let m = row.totalSleepMin, m > 0 { sleptHoursByDay[row.day] = m / 60 } }
+        for night in scoredNights {
+            if let m = night.daily.totalSleepMin, m > 0 { sleptHoursByDay[night.daily.day] = m / 60 }
+        }
+        let restDebt = AnalyticsEngine.Rest.debtHoursByDay(sleptHoursByDay: sleptHoursByDay,
+                                                           baseNeedHours: sleepNeedHours)
+        if !historical { AnalyticsEngine.Rest.recordEngineDebt(restDebt) }
+        /// The need a night's Rest and Charge are scored against: the personal need plus its debt.
+        func restNeed(_ day: String) -> Double { sleepNeedHours + (restDebt[day] ?? 0) }
         var appliedLegacySnapshots: [String: LegacyScoreSnapshot] = [:]
         for night in scoredNights {
             // #299: scope the edits to THIS day before folding. A userEdited row / hand-logged nap belongs
@@ -2604,14 +2619,14 @@ final class IntelligenceEngine: ObservableObject {
             let dayBaselines = baselinesAsOf(daily.day)
             daily = Self.recomputeRecoveryDaily(daily, nightlySkinTempC: night.nightlySkin,
                                                baselines: dayBaselines,
-                                               needHours: sleepNeedHours, consistency: sleepConsistency)
+                                               needHours: restNeed(daily.day), consistency: sleepConsistency)
             let recovery = daily.recovery
             let skinDev = daily.skinTempDevC
             // Charge term-breakdown trace (Group G): only when the Recovery test mode is on. Emits which
             // term moved Charge and which was nil and forced the renorm, tagged `.recovery`. The trace's
             // score is RecoveryScorer.recovery verbatim, so the `recovery` written above is unchanged.
             if recoveryTraceActive {
-                for line in recoveryTraceLines(daily, dayBaselines, needHours: sleepNeedHours,
+                for line in recoveryTraceLines(daily, dayBaselines, needHours: restNeed(daily.day),
                                                consistency: sleepConsistency) {
                     diagnosticSink?(line, .recovery)
                 }
@@ -2621,7 +2636,7 @@ final class IntelligenceEngine: ObservableObject {
             // SHARED CONTRACT enrichment: the ordered Charge driver list + the relative skin-temp marker,
             // built from the SAME inputs `recomputeRecovery` reads so the rows can never disagree with the
             // headline. Both are empty/nil pre-baseline (cold-start), matching the score's own null-honesty.
-            let drivers = recomputeChargeDrivers(daily, dayBaselines, needHours: sleepNeedHours,
+            let drivers = recomputeChargeDrivers(daily, dayBaselines, needHours: restNeed(daily.day),
                                                  consistency: sleepConsistency)
             let skinRel = RecoveryScorer.skinTempRelative(deviationC: skinDev)
             // Honest per-day Charge confidence (A3): the strap night reads `.solid`/`.building`/`.calibrating`
@@ -2708,7 +2723,7 @@ final class IntelligenceEngine: ObservableObject {
             dailies.append(daily)
             // F4: the persisted Rest uses the pass's personal need/regularity — the same pair pass 1 and the
             // Charge term above scored with — not the 8 h / neutral-0.5 defaults.
-            if let rest = AnalyticsEngine.Rest.composite(daily: daily, needHours: sleepNeedHours,
+            if let rest = AnalyticsEngine.Rest.composite(daily: daily, needHours: restNeed(daily.day),
                                                          consistency: sleepConsistency) {
                 restPoints.append(MetricPoint(day: daily.day, key: "sleep_performance", value: rest))
             }
@@ -2716,7 +2731,7 @@ final class IntelligenceEngine: ObservableObject {
             // share), with the SAME need/regularity just scored, so Explore can chart what moved Rest.
             // New keys only: every existing point above/below is written exactly as before.
             restPoints.append(contentsOf: AnalyticsEngine.Rest.componentPoints(
-                daily: daily, needHours: sleepNeedHours, consistency: sleepConsistency))
+                daily: daily, needHours: restNeed(daily.day), consistency: sleepConsistency))
             if let onset = physiologicalSteps.onsetByWakeDay[daily.day] {
                 restPoints.append(MetricPoint(day: daily.day,
                                               key: DayCycleIntelligenceIntegration.onsetKey,
@@ -2908,12 +2923,12 @@ final class IntelligenceEngine: ObservableObject {
                 dailies.append(scored)
                 importScoredDays.insert(w.day)
                 resolvedScoreOwnerByDay[w.day] = source
-                if let rest = AnalyticsEngine.Rest.composite(daily: scored, needHours: sleepNeedHours,
+                if let rest = AnalyticsEngine.Rest.composite(daily: scored, needHours: restNeed(scored.day),
                                                              consistency: sleepConsistency) {
                     restPoints.append(MetricPoint(day: w.day, key: "sleep_performance", value: rest))
                 }
                 restPoints.append(contentsOf: AnalyticsEngine.Rest.componentPoints(
-                    daily: scored, needHours: sleepNeedHours, consistency: sleepConsistency))
+                    daily: scored, needHours: restNeed(scored.day), consistency: sleepConsistency))
                 out.append(Computed(day: w.day, recovery: recovery, strain: scored.strain,
                                     sleepMin: scored.totalSleepMin, hrv: scored.avgHrv, rhr: scored.restingHr,
                                     source: .computed, confidence: w.confidence))
