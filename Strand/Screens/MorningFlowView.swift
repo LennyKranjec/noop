@@ -613,7 +613,7 @@ struct DailyBriefView: View {
                 .padding(.bottom, TelosSpace.l)
             }
             VStack(spacing: TelosSpace.m) {
-                if gate.stage != .ready { gateBlock }
+                if gate.stage != .ready || !gate.inputs.levelResolved { gateBlock }
                 continueButton
             }
             .padding(.horizontal, TelosSpace.xl)
@@ -623,7 +623,8 @@ struct DailyBriefView: View {
         // is what resolves it, and it can land while the gate is waiting. `noNight` counts as resolved —
         // "last night wasn't recorded" is an answer, and no amount of waiting improves it.
         .task {
-            await gate.start(flowOpenedAt: presentedAt) { [model] in
+            await gate.start(flowOpenedAt: presentedAt,
+                             levelDueAt: { [levelBar] in levelBar.levelDayWakeSettledAt }) { [model] in
                 model.level != nil || model.noNight
             }
         }
@@ -638,7 +639,14 @@ struct DailyBriefView: View {
         let inputs = gate.inputs
         return VStack(alignment: .leading, spacing: TelosSpace.m) {
             HStack(alignment: .top, spacing: TelosSpace.m) {
-                if timedOut {
+                if gate.stage == .ready {
+                    // Through ahead of the level, which follows at a known time: a clock, not a spinner.
+                    Image(systemName: "clock")
+                        .font(TelosType.headline)
+                        .foregroundStyle(TelosColor.diagSignal)
+                        .frame(width: 24)
+                        .accessibilityHidden(true)
+                } else if timedOut {
                     Image(systemName: "exclamationmark.triangle.fill")
                         .font(TelosType.headline)
                         .foregroundStyle(TelosColor.warning)

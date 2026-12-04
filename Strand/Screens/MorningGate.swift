@@ -53,6 +53,9 @@ struct MorningGateInputs: Equatable {
     var analysisCompletedAt: Date?
     /// Today's level is a committed ledger entry, or a settled "no night".
     var levelResolved = false
+    /// The first moment today's level CAN be written: the night's wake + `LevelLedger.wakeSettle`. Nil when
+    /// the wake is not known yet, or the day is already written.
+    var levelDueAt: Date?
     /// The last sync's own failure, when it had one. Named rather than hidden behind a spinner.
     var syncError: String?
     /// When the morning flow opened — the moment its forced sync started. A sync that completed BEFORE
@@ -135,10 +138,23 @@ enum MorningGate {
         max(0, i.now.timeIntervalSince(i.waitingSince))
     }
 
+    /// Whether the level is due LATER BY DESIGN: the night is over only half an hour after the wake, and
+    /// the ledger will not write the day before then, whatever arrives.
+    ///
+    /// WHY THE GATE STOPS WAITING FOR IT. The gate waits `timeoutSeconds`; the ledger waits until wake +
+    /// `LevelLedger.wakeSettle`. A brief opened within half an hour of waking, which is most of them, could
+    /// therefore never see the level written, and every such morning ended on "STILL NOT IN" with nothing
+    /// actually wrong. Waiting on the page cannot bring that moment sooner, so the gate lets the wearer go
+    /// once the night is in and scored, and says when the level follows.
+    static func levelDueLater(_ i: MorningGateInputs) -> Bool {
+        guard !i.levelResolved, let due = i.levelDueAt else { return false }
+        return due > i.now
+    }
+
     /// The gate's verdict. `ready` beats the timeout: a gate that is satisfied on the same tick it runs
     /// out must not tell the wearer their figures may still move when they may not.
     static func stage(_ i: MorningGateInputs) -> MorningGateStage {
-        if i.levelResolved, !syncOutstanding(i), !analysisOutstanding(i) { return .ready }
+        if i.levelResolved || levelDueLater(i), !syncOutstanding(i), !analysisOutstanding(i) { return .ready }
         if waited(i) >= timeoutSeconds { return .timedOut }
         if syncOutstanding(i) { return .syncing }
         if analysisOutstanding(i) { return .analysing }
@@ -163,6 +179,10 @@ enum MorningGate {
         case .scoring:
             return "Scored. Writing today's level."
         case .ready:
+            if levelDueLater(i), let due = i.levelDueAt {
+                return "Last night is in and scored. Today's level is set at "
+                    + due.formatted(date: .omitted, time: .shortened) + ", half an hour after you woke."
+            }
             return "Last night is in, scored, and today's level is set."
         case .timedOut:
             if let error = i.syncError { return "Gave up waiting: \(error)." }
@@ -206,7 +226,8 @@ final class MorningGateModel: ObservableObject {
 
     /// Start watching. `levelResolved` is asked for on every tick rather than passed once: the brief's
     /// own poll is what resolves it, and it can resolve while this is waiting.
-    func start(flowOpenedAt: Date, levelResolved: @escaping @MainActor () -> Bool) async {
+    func start(flowOpenedAt: Date, levelDueAt: @escaping @MainActor () -> Date? = { nil },
+               levelResolved: @escaping @MainActor () -> Bool) async {
         guard !running else { return }
         running = true
         // CLEARED ON EVERY WAY OUT, including cancellation. A flag set on entry and cleared only on the
@@ -217,12 +238,13 @@ final class MorningGateModel: ObservableObject {
         self.flowOpenedAt = flowOpenedAt
         self.waitingSince = Date()
         while !Task.isCancelled {
-            let next = read(levelResolved: levelResolved())
+            let next = read(levelResolved: levelResolved(), levelDueAt: levelDueAt())
             publish(next)
             // Nothing can change the verdict once everything is in, so stop ticking. A timed-out gate
             // KEEPS looking: it already let the wearer through, and if the night lands while they are
-            // still reading, the note about the figures moving should stop being true.
-            if next.0 == .ready { return }
+            // still reading, the note about the figures moving should stop being true. So does a gate
+            // that let them through ahead of the level: it shows the level's time until the level is there.
+            if next.0 == .ready, next.1.levelResolved { return }
             try? await Task.sleep(nanoseconds: Self.tickSeconds * 1_000_000_000)
         }
     }
@@ -236,12 +258,13 @@ final class MorningGateModel: ObservableObject {
         if self.headline != headline { self.headline = headline }
     }
 
-    private func read(levelResolved: Bool) -> (MorningGateStage, MorningGateInputs) {
+    private func read(levelResolved: Bool, levelDueAt: Date?) -> (MorningGateStage, MorningGateInputs) {
         var i = MorningGateInputs()
         i.flowOpenedAt = flowOpenedAt
         i.waitingSince = waitingSince
         i.now = Date()
         i.levelResolved = levelResolved
+        i.levelDueAt = levelDueAt
         i.analysisCompletedAt = IntelligenceEngine.lastCompletedAnalysisAt
         if let model = resolvedAppModel(nil) {
             let live = model.live

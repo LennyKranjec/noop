@@ -51,6 +51,35 @@ final class MorningGateTests: XCTestCase {
         XCTAssertEqual(MorningGate.stage(i), .ready)
     }
 
+    func testALevelThatIsDueLaterDoesNotHoldTheGate() {
+        // Woken twenty minutes ago: the ledger writes the day ten minutes from now, whatever happens on
+        // this page. The night is in and scored, so the wearer goes on and is told when the level comes.
+        var i = satisfied()
+        i.levelResolved = false
+        i.levelDueAt = i.now.addingTimeInterval(600)
+        XCTAssertEqual(MorningGate.stage(i), .ready)
+        XCTAssertTrue(MorningGate.detail(i, stage: .ready).contains("half an hour after you woke"))
+    }
+
+    func testALevelDueLaterStillWaitsForTheNight() {
+        var i = satisfied()
+        i.levelResolved = false
+        i.levelDueAt = i.now.addingTimeInterval(600)
+        i.offloadRunning = true
+        XCTAssertEqual(MorningGate.stage(i), .syncing)
+        i.offloadRunning = false
+        i.analysisRunning = true
+        XCTAssertEqual(MorningGate.stage(i), .analysing)
+    }
+
+    func testALevelWhoseMomentHasPassedIsWaitedFor() {
+        // Past wake + settle the level can be written, so a missing one is worth the wait again.
+        var i = satisfied()
+        i.levelResolved = false
+        i.levelDueAt = i.now.addingTimeInterval(-60)
+        XCTAssertEqual(MorningGate.stage(i), .scoring)
+    }
+
     // MARK: - Each condition on its own
 
     func testARunningOffloadHoldsTheGate() {
