@@ -138,6 +138,100 @@ private struct MorningProgress: View {
     }
 }
 
+// MARK: - The weigh-in
+
+/// Today's weight, after the brief: a scale, one number to a tenth of a kilo, nudged from the last one.
+/// Saving sets the profile weight (calories, VO₂max) and keeps the day's point under its own source.
+private struct MorningWeightView: View {
+    let step: Int
+    let total: Int
+    let onDone: () -> Void
+
+    @EnvironmentObject private var repo: Repository
+    @EnvironmentObject private var profile: ProfileStore
+    /// The weight in tenths of a kilo, so a nudge can never leave a rounding error behind.
+    @State private var tenths = 0
+    @State private var started = false
+
+    private var kg: Double { Double(tenths) / 10 }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            MorningProgress(step: step, total: total)
+                .padding(.top, TelosSpace.m)
+            Spacer(minLength: TelosSpace.l)
+            VStack(spacing: TelosSpace.l) {
+                Image(systemName: "scalemass.fill")
+                    .font(.system(size: 64, weight: .light))
+                    .foregroundStyle(TelosColor.diagSignal)
+                    .accessibilityHidden(true)
+                DiagOverline("Today's weight")
+                HStack(alignment: .firstTextBaseline, spacing: TelosSpace.xs) {
+                    Text(verbatim: String(format: "%.1f", kg))
+                        .font(.system(size: 76, weight: .light, design: .rounded))
+                        .monospacedDigit()
+                        .foregroundStyle(TelosColor.diagText)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.6)
+                    Text(verbatim: "kg")
+                        .font(TelosType.headline)
+                        .foregroundStyle(TelosColor.diagMuted)
+                }
+                .accessibilityElement(children: .combine)
+                HStack(spacing: TelosSpace.s) {
+                    nudge("−1", -10)
+                    nudge("−0.1", -1)
+                    nudge("+0.1", 1)
+                    nudge("+1", 10)
+                }
+            }
+            .frame(maxWidth: .infinity)
+            Spacer(minLength: TelosSpace.l)
+            DiagPrimaryButton(title: "Save weight", enabled: tenths >= 300) { save() }
+            Button { onDone() } label: {
+                Text("Skip")
+                    .font(TelosType.subhead)
+                    .foregroundStyle(TelosColor.diagMuted)
+                    .frame(maxWidth: .infinity, minHeight: TelosSpace.hitTarget)
+            }
+            .padding(.bottom, TelosSpace.m)
+        }
+        .padding(.horizontal, TelosSpace.xl)
+        .onAppear {
+            guard !started else { return }
+            started = true
+            tenths = Int((profile.weightKg * 10).rounded())
+        }
+    }
+
+    private func nudge(_ label: String, _ delta: Int) -> some View {
+        Button {
+            TelosHaptics.play(.select)
+            tenths = min(2500, max(300, tenths + delta))
+        } label: {
+            Text(verbatim: label)
+                .font(TelosType.headline)
+                .monospacedDigit()
+                .foregroundStyle(TelosColor.diagText)
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
+                .frame(maxWidth: .infinity, minHeight: TelosSpace.hitTarget)
+                .background(TelosColor.diagLine, in: Capsule(style: .continuous))
+        }
+        .buttonStyle(TelosPressButtonStyle())
+        .accessibilityLabel(Text(verbatim: label + " kg"))
+    }
+
+    private func save() {
+        let value = kg
+        profile.weightKg = value
+        let day = Repository.localDayKey(Date())
+        Task { await repo.logManualWeight(kg: value, day: day) }
+        TelosHaptics.play(.success)
+        onDone()
+    }
+}
+
 // MARK: - The flow
 
 struct MorningFlowView: View {
@@ -161,9 +255,11 @@ struct MorningFlowView: View {
     @State private var selection: Int?
 
     private var questions: [DreamQuestion] { DreamQuestions.all }
-    /// Dream, questions, brief, the day's gear.
-    private var total: Int { questions.count + 3 }
-    private var briefStep: Int { total - 2 }
+    /// Dream, questions, brief, the weigh-in, the day's gear.
+    private var total: Int { questions.count + 4 }
+    private var briefStep: Int { total - 3 }
+    /// The morning weigh-in (owner, 2026-12): right after the brief, one number, skippable.
+    private var weightStep: Int { total - 2 }
     private var isBrief: Bool { step == briefStep }
     /// The last page: the three gears. NOT where the flow ends by itself — `onDone` runs when one is
     /// picked, so the day always leaves here with a gear set or with the wearer having said "not today".
@@ -184,6 +280,11 @@ struct MorningFlowView: View {
             } else if isBrief {
                 DailyBriefView(model: brief, levelBar: levelBar, presentedAt: presentedAt,
                                step: step, total: total) {
+                    withAnimation(pageAnimation) { step = weightStep }
+                }
+                .transition(.opacity)
+            } else if step == weightStep {
+                MorningWeightView(step: step, total: total) {
                     withAnimation(pageAnimation) { step = total - 1 }
                 }
                 .transition(.opacity)

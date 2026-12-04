@@ -64,12 +64,14 @@ private struct StreakFlame: View {
                     .foregroundStyle(lit ? TelosColor.textPrimary : TelosColor.textTertiary)
                     .lineLimit(1)
             }
+            // TWO LINES, NEVER CUT (owner, 2026-12): "bed & wake ±30m" ran out of its quarter of the card.
             Text(label)
                 .telosScale()
                 .foregroundStyle(TelosColor.textTertiary)
                 .multilineTextAlignment(.center)
-                .lineLimit(1)
-                .minimumScaleFactor(0.8)
+                .lineLimit(2)
+                .minimumScaleFactor(0.7)
+                .fixedSize(horizontal: false, vertical: true)
         }
         .frame(minHeight: TelosSpace.hitTarget)
         .accessibilityElement(children: .ignore)

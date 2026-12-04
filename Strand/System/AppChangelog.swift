@@ -30,6 +30,8 @@ enum AppChangelog {
                 "**Biometrics scrolls smoothly.** The cards are built as they scroll in, not all at once.",
                 "**Charts with a scale.** The goal charts and the five parts in the Level sheet show their values.",
                 "**Look ahead follows the weeks you pick,** and shows each projection's spread.",
+                "**A morning weigh-in.** After the brief: a scale, today's weight to a tenth of a kilo, or skip.",
+                "**Streak labels fit.** On Today and in the Focus tab.",
                 "**No penalties board without XP.** A small \u{201C}missed\u{201D} count on the quest row opens the same record.",
             ]
         ),

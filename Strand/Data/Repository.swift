@@ -810,6 +810,15 @@ final class Repository: ObservableObject {
     /// `deviceId` (and its computed sibling `deviceId + "-noop"`); these are the FIXED ids.
     static let whoopSource = "my-whoop"
     static let appleHealthSource = "apple-health"
+    /// The morning weigh-in's own source: what the wearer typed, never passed off as an Apple Health reading.
+    static let manualWeightSource = "manual-weight"
+
+    /// Keep the morning weigh-in: one `weight` point for `day` (a second entry that day replaces the first).
+    func logManualWeight(kg: Double, day: String) async {
+        guard kg.isFinite, kg > 20, let store = await ensureStore() else { return }
+        _ = try? await store.upsertMetricSeries([MetricPoint(day: day, key: "weight", value: kg)],
+                                                deviceId: Self.manualWeightSource)
+    }
     static let healthConnectSource = "health-connect"
     static let activityFileSource = "activity-file"
 

@@ -246,7 +246,8 @@ struct MeditationCardView: View {
     private func stats(_ p: MeditationPractice) -> some View {
         let none = Text("No session yet")
         let hasEra = p.eraStart != nil
-        return TelosTileGrid(minTileWidth: 72, maxColumns: 4) {
+        // TWO BY TWO (owner, 2026-12): four abreast cut "AVG SESSION" and "No session yet" off.
+        return TelosTileGrid(minTileWidth: 120, maxColumns: 2) {
             TelosMetricTile("Streak", value: hasEra ? Double(p.currentStreak) : nil, unit: "d",
                             absentReason: none, icon: "flame", iconTint: TelosColor.magenta)
             TelosMetricTile("Best", value: hasEra ? Double(p.bestStreak) : nil, unit: "d",
