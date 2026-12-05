@@ -7,7 +7,7 @@ enum AppChangelog {
 
     /// Bump this when you add a release below. The "What's New" sheet shows automatically when the
     /// stored last-seen version is behind this. (Decoupled from the bundle version on purpose.)
-    static let currentVersion = "12.1.1"
+    static let currentVersion = "12.1.2"
 
     struct Release: Identifiable {
         let version: String
@@ -19,6 +19,19 @@ enum AppChangelog {
 
     /// Newest first.
     static let releases: [Release] = [
+        Release(
+            version: "12.1.2",
+            title: "A fixed VO₂max walk, a smoother app, and goals that show today",
+            date: "December 2026",
+            items: [
+                "**The VO₂max test is one fixed 25-minute walk.** Six stages, the whole plan shown first, incline in percent or degrees and speed in km/h or mph, saved as a workout too, and compared stage by stage with your last test. An optional Saturday reminder.",
+                "**Goal charts show today.** The big dot and the figure beside it are your newest reading, not last week's median, and the weeks are joined by a line.",
+                "**Daytime calm fills in.** It is kept every time the day's stress is scored, and the last week is filled in once.",
+                "**Steps say what they need:** how many of the 20 measured days you have, and that estimated steps do not count.",
+                "**The tab bar floats over a fading shade,** and the pentagon on Home casts a soft shadow.",
+                "**Smoother scrolling, typing and coach replies** across the app.",
+            ]
+        ),
         Release(
             version: "12.1.1",
             title: "Rest that counts the hours, and a smoother Biometrics tab",
@@ -42,7 +55,7 @@ enum AppChangelog {
             date: "December 2026",
             items: [
                 "**Every goal has its own chart.** Where you are, your trend with its standard deviation, and the way to the goal on an axis that ends at its date. On the Goals screen and in the Level sheet.",
-                "**VO₂max test on a treadmill.** More → Body → VO₂max-Test tells you which speed and incline to set, reads your heart rate live, and ends by itself.",
+                "**VO₂max test on a treadmill.** More → Body → VO₂max-Test tells you which speed and incline to set, reads your heart rate live, and and walks you down to the cool-down if your heart rate gets too high.",
                 "**VO₂max without a waist measurement.** Weight and height stand in, intervals count as hard minutes, and one calculation writes the figure instead of two.",
                 "**A simpler coach.** The bar beside the replies is gone.",
                 "**No XP on screen.** Quests and streaks stay. Settings → Features brings the points back.",

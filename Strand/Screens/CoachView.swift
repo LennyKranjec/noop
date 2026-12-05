@@ -15,7 +15,7 @@ import StrandDesign
 /// `sending`, `errorText`, `setKey(_:)`, `clearKey()`, and `send(_:)`.
 ///
 /// STREAMING RE-RENDERS ONLY THE LAST MESSAGE (Telos 2.0 §6.9, §2.1 rule 5). The engine republishes
-/// `messages` up to ~60 times a second while a reply streams, and every publish used to re-evaluate this
+/// `messages` up to ~10 times a second while a reply streams, and every publish used to re-evaluate this
 /// whole screen: header, chips, composer and every bubble in the transcript. Now:
 ///   • `CoachView` is a thin shell. It holds the environment objects and hands them, by reference, to an
 ///     `Equatable` `CoachScreen`, so a publish re-runs only this three-line body and SwiftUI skips the
@@ -199,11 +199,17 @@ private struct CoachScreen: View, Equatable {
 
     /// Draft text in the composer (the question being typed).
     /// K15: the composer draft is persisted to UserDefaults so it survives an app relaunch.
-    /// Restored on first appear, saved on every change. Keyed identically to the Android twin.
-    private static let draftKey = "coach.composerDraft"
-    @State private var draft: String = UserDefaults.standard.string(forKey: "coach.composerDraft") ?? ""
-    /// The pending debounced write of `draft`. See the `onChange` that owns it.
-    @State private var draftSave: Task<Void, Never>?
+    /// Restored on first appear, saved once the typing pauses. Keyed identically to the Android twin.
+    ///
+    /// HELD IN A BOX THIS SCREEN DOES NOT OBSERVE. As `@State` here, every keystroke re-ran this whole
+    /// body (transcript, header, dock) and the token estimate under it, which read the Keychain and counted
+    /// every message: the typing lag. Only the field, Send and the estimate observe the box (see
+    /// `CoachDraftBox`); actions read and write it through `draft`.
+    @State private var draftBox = CoachDraftBox()
+    private var draft: String {
+        get { draftBox.text }
+        nonmutating set { draftBox.text = newValue }
+    }
     /// The corrected key, typed into the editor a rejection opens. Cleared on save so a secret does not
     /// sit in view state after it has been stored. Twin of the Kotlin `keyFix`.
     @State private var keyFix: String = ""
@@ -352,19 +358,8 @@ private struct CoachScreen: View, Equatable {
             let engine = coach
             Task { @MainActor in await engine.send(prompt) }
         }
-        // K15: persist the composer draft so it survives an app relaunch.
-        //
-        // DEBOUNCED. A defaults write per keystroke is a synchronous write on the main thread for every
-        // letter; the draft only has to survive a relaunch, and one write after the typing pauses does
-        // that just as well.
-        .onChangeCompat(of: draft) { newValue in
-            draftSave?.cancel()
-            draftSave = Task {
-                try? await Task.sleep(nanoseconds: 600_000_000)
-                guard !Task.isCancelled else { return }
-                UserDefaults.standard.set(newValue, forKey: Self.draftKey)
-            }
-        }
+        // K15: the composer draft is persisted by `CoachDraftBox` itself (debounced), so a keystroke
+        // touches neither this body nor the defaults.
         // K14: haptic feedback when a reply arrives (sending goes true → false).
         .onChangeCompat(of: chrome.sending) { isSending in
             if !isSending && !coach.messages.isEmpty {
@@ -813,10 +808,7 @@ private struct CoachScreen: View, Equatable {
             modelChip
                 .dynamicTypeSize(...DynamicTypeSize.xxLarge)
             composer
-            if !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-               let tokens = coach.estimatedTokens(forDraft: draft) {
-                tokenEstimateBar(tokens)
-            }
+            CoachTokenEstimate(box: draftBox)
         }
         .padding(.horizontal, TelosSpace.l)
         .padding(.top, TelosSpace.s)
@@ -919,72 +911,19 @@ private struct CoachScreen: View, Equatable {
         chrome.hasMessages && chrome.lastIsAssistant && !chrome.sending
     }
 
-    /// K12: A subtle token estimate shown below the composer when the draft is non-empty.
-    /// Uses the ~4 chars/token heuristic — an estimate only, not an exact tokenizer count.
-    private func tokenEstimateBar(_ tokens: Int) -> some View {
-        HStack(spacing: TelosSpace.xs) {
-            Image(systemName: "speedometer")
-                .font(TelosType.glyphDelta)
-                .foregroundStyle(TelosColor.textTertiary)
-                .accessibilityHidden(true)
-            Text("~\(tokens) tokens")
-                .font(TelosType.scaleNumber)
-                .foregroundStyle(TelosColor.textTertiary)
-            if tokens > 8000 {
-                Text("· may exceed small context windows")
-                    .font(TelosType.scaleNumber)
-                    .foregroundStyle(TelosColor.textTertiary)
-            }
-            Spacer(minLength: 0)
-        }
-        .padding(.top, TelosSpace.xxs)
-    }
-
     /// The input row: the field on `surfaceInset`, the voice button in the icon style, and Send in the
     /// accent. No frosted panel (the dock band is already opaque).
     private var composer: some View {
         HStack(alignment: .bottom, spacing: TelosSpace.s) {
-            TextField("Ask Coach about your data…", text: $draft, axis: .vertical)
-                .textFieldStyle(.plain)
-                .font(TelosType.body)
-                .foregroundStyle(TelosColor.textPrimary)
-                .lineLimit(1...5)
-                .focused($composerFocused)
-                .padding(.horizontal, TelosSpace.m)
-                .padding(.vertical, 10)
-                .frame(minHeight: TelosSpace.hitTarget)
-                .background(TelosColor.surfaceInset,
-                            in: RoundedRectangle(cornerRadius: TelosRadius.control, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: TelosRadius.control, style: .continuous)
-                    .strokeBorder(composerFocused ? StrandPalette.focusRing : TelosColor.line,
-                                  lineWidth: composerFocused ? TelosStroke.focus : TelosStroke.line))
-                .onSubmit { send(draft) }
-                .accessibilityLabel("Question")
+            CoachComposerField(box: draftBox, coach: coach, focus: $composerFocused,
+                               isFocused: composerFocused, onSubmit: { send($0) })
 
             // K4: on-device voice input (iOS only). macOS compiles this section out entirely.
             #if os(iOS)
             micButton
             #endif
 
-            Button {
-                send(draft)
-            } label: {
-                Group {
-                    if chrome.sending {
-                        ProgressView().controlSize(.small).tint(TelosColor.onAccent)
-                    } else {
-                        Image(systemName: "arrow.up")
-                            .font(TelosType.glyphControl)
-                    }
-                }
-                .frame(width: TelosSpace.hitTarget, height: TelosSpace.hitTarget)
-                .foregroundStyle(TelosColor.onAccent)
-                .background(StrandPalette.accent,
-                            in: RoundedRectangle(cornerRadius: TelosRadius.control, style: .continuous))
-            }
-            .buttonStyle(TelosPressButtonStyle())
-            .disabled(chrome.sending || draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-            .accessibilityLabel("Send")
+            CoachSendButton(box: draftBox, sending: chrome.sending, onSend: { send($0) })
         }
     }
 
@@ -1084,6 +1023,134 @@ private struct CoachScreen: View, Equatable {
                 answeredYes: true,
                 notes: text
             )
+        }
+    }
+}
+
+// MARK: - The composer's draft
+
+/// The composer's text, outside `CoachScreen`'s state so a keystroke re-renders only the views that show
+/// it. Persisted for a relaunch (K15) 600 ms after the typing pauses, never per letter. Only ever
+/// written from the main thread (the field, the voice input and the screen's actions).
+private final class CoachDraftBox: ObservableObject {
+    static let defaultsKey = "coach.composerDraft"
+
+    @Published var text: String
+    /// The request's token estimate for `text`, worked out once the typing pauses (see `CoachComposerField`).
+    @Published var tokenEstimate: Int?
+    private var saveTask: Task<Void, Never>?
+    private var subscription: AnyCancellable?
+
+    init() {
+        text = UserDefaults.standard.string(forKey: Self.defaultsKey) ?? ""
+        subscription = $text.dropFirst().sink { [weak self] value in
+            self?.scheduleSave(value)
+        }
+    }
+
+    private func scheduleSave(_ value: String) {
+        saveTask?.cancel()
+        saveTask = Task {
+            try? await Task.sleep(nanoseconds: 600_000_000)
+            guard !Task.isCancelled else { return }
+            UserDefaults.standard.set(value, forKey: Self.defaultsKey)
+        }
+    }
+}
+
+/// The input field. Observes the draft box only; the token estimate is worked out 300 ms after the last
+/// keystroke rather than on every one (it reads the Keychain and walks the whole transcript).
+private struct CoachComposerField: View {
+    @ObservedObject var box: CoachDraftBox
+    let coach: AICoachEngine
+    let focus: FocusState<Bool>.Binding
+    let isFocused: Bool
+    let onSubmit: (String) -> Void
+
+    var body: some View {
+        TextField("Ask Coach about your data…", text: $box.text, axis: .vertical)
+            .textFieldStyle(.plain)
+            .font(TelosType.body)
+            .foregroundStyle(TelosColor.textPrimary)
+            .lineLimit(1...5)
+            .focused(focus)
+            .padding(.horizontal, TelosSpace.m)
+            .padding(.vertical, 10)
+            .frame(minHeight: TelosSpace.hitTarget)
+            .background(TelosColor.surfaceInset,
+                        in: RoundedRectangle(cornerRadius: TelosRadius.control, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: TelosRadius.control, style: .continuous)
+                .strokeBorder(isFocused ? StrandPalette.focusRing : TelosColor.line,
+                              lineWidth: isFocused ? TelosStroke.focus : TelosStroke.line))
+            .onSubmit { onSubmit(box.text) }
+            .accessibilityLabel("Question")
+            .task(id: box.text) {
+                let text = box.text
+                guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                    if box.tokenEstimate != nil { box.tokenEstimate = nil }
+                    return
+                }
+                try? await Task.sleep(nanoseconds: 300_000_000)
+                guard !Task.isCancelled else { return }
+                let next = coach.estimatedTokens(forDraft: text)
+                if box.tokenEstimate != next { box.tokenEstimate = next }
+            }
+    }
+}
+
+/// Send, enabled while there is something to send.
+private struct CoachSendButton: View {
+    @ObservedObject var box: CoachDraftBox
+    let sending: Bool
+    let onSend: (String) -> Void
+
+    var body: some View {
+        Button {
+            onSend(box.text)
+        } label: {
+            Group {
+                if sending {
+                    ProgressView().controlSize(.small).tint(TelosColor.onAccent)
+                } else {
+                    Image(systemName: "arrow.up")
+                        .font(TelosType.glyphControl)
+                }
+            }
+            .frame(width: TelosSpace.hitTarget, height: TelosSpace.hitTarget)
+            .foregroundStyle(TelosColor.onAccent)
+            .background(StrandPalette.accent,
+                        in: RoundedRectangle(cornerRadius: TelosRadius.control, style: .continuous))
+        }
+        .buttonStyle(TelosPressButtonStyle())
+        .disabled(sending || box.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        .accessibilityLabel("Send")
+    }
+}
+
+/// K12: A subtle token estimate shown below the composer when the draft is non-empty.
+/// Uses the ~4 chars/token heuristic — an estimate only, not an exact tokenizer count.
+private struct CoachTokenEstimate: View {
+    @ObservedObject var box: CoachDraftBox
+
+    var body: some View {
+        if let tokens = box.tokenEstimate,
+           !box.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            HStack(spacing: TelosSpace.xs) {
+                Image(systemName: "speedometer")
+                    .font(TelosType.glyphDelta)
+                    .foregroundStyle(TelosColor.textTertiary)
+                    .accessibilityHidden(true)
+                Text("~\(tokens) tokens")
+                    .font(TelosType.scaleNumber)
+                    .foregroundStyle(TelosColor.textTertiary)
+                if tokens > 8000 {
+                    Text("· may exceed small context windows")
+                        .font(TelosType.scaleNumber)
+                        .foregroundStyle(TelosColor.textTertiary)
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(.top, TelosSpace.xxs)
         }
     }
 }
@@ -1612,6 +1679,76 @@ private struct CoachSetupCard: View {
     }
 }
 
+// MARK: - The coach instructions editor
+
+/// The editable system prompt. Holds its own working text, so a keystroke re-renders this editor and not
+/// the whole settings sheet, and hands it to the engine 400 ms after the typing pauses (and as the editor
+/// goes away): every hand-over is a defaults write plus a publish from the engine that each coach view
+/// redraws for, which per keystroke was the lag. The edit still takes effect on the next message.
+private struct CoachPromptEditor: View {
+    @ObservedObject var coach: AICoachEngine
+    @State private var text: String
+    /// An edit not yet handed to the engine.
+    @State private var dirty = false
+    @State private var saveTask: Task<Void, Never>?
+
+    init(coach: AICoachEngine, initial: String) {
+        _coach = ObservedObject(wrappedValue: coach)
+        _text = State(initialValue: initial)
+    }
+
+    @ViewBuilder
+    var body: some View {
+        TextEditor(text: $text)
+            .font(TelosType.body)
+            .foregroundStyle(TelosColor.textPrimary)
+            .scrollContentBackground(.hidden)
+            .frame(minHeight: 140, maxHeight: 240)
+            .padding(TelosSpace.s)
+            .background(TelosColor.surfaceInset,
+                        in: RoundedRectangle(cornerRadius: TelosRadius.control, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: TelosRadius.control, style: .continuous)
+                .strokeBorder(TelosColor.line, lineWidth: TelosStroke.line))
+            .onChangeCompat(of: text) { _ in
+                dirty = true
+                saveTask?.cancel()
+                saveTask = Task { @MainActor in
+                    try? await Task.sleep(nanoseconds: 400_000_000)
+                    guard !Task.isCancelled else { return }
+                    commit()
+                }
+            }
+            .onDisappear { commit() }
+            .accessibilityLabel("Coach instructions editor")
+
+        HStack {
+            Spacer()
+            Button {
+                saveTask?.cancel()
+                dirty = false
+                coach.resetSystemPrompt()
+                text = coach.customSystemPrompt
+            } label: {
+                Label("Reset to default", systemImage: "arrow.uturn.backward")
+                    .font(TelosType.footnote)
+                    .labelStyle(.titleAndIcon)
+                    .frame(minHeight: TelosSpace.hitTarget)
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(StrandPalette.accent)
+            .disabled(!coach.hasCustomSystemPrompt)
+            .accessibilityLabel("Reset coach instructions to default")
+        }
+    }
+
+    private func commit() {
+        saveTask?.cancel()
+        guard dirty else { return }
+        dirty = false
+        coach.customSystemPrompt = text
+    }
+}
+
 // MARK: - The settings sheet ("System settings")
 
 /// Everything that used to sit above the transcript. One sheet, opened from the header, so the chat
@@ -1627,9 +1764,6 @@ private struct CoachMenuSheet: View {
 
     /// Whether the editable-system-prompt section is expanded. Collapsed by default.
     @State private var promptExpanded: Bool = false
-    /// Working copy of the system prompt while editing, committed to the engine on change so an edit
-    /// takes effect on the next send. Seeded from the engine when the editor opens.
-    @State private var promptDraft: String = ""
     // K5: scheduled morning-brief notification settings (CoachBriefScheduler).
     @State private var briefEnabled: Bool = CoachBriefScheduler.isEnabled
     @State private var briefMinutes: Int = CoachBriefScheduler.timeMinutes
@@ -1780,7 +1914,6 @@ private struct CoachMenuSheet: View {
                 Button {
                     withAnimation(TelosMotion.fade) {
                         promptExpanded.toggle()
-                        if promptExpanded { promptDraft = coach.customSystemPrompt }
                     }
                 } label: {
                     HStack(spacing: TelosSpace.m) {
@@ -1814,37 +1947,8 @@ private struct CoachMenuSheet: View {
                 .accessibilityLabel(promptExpanded ? "Collapse coach instructions" : "Edit coach instructions")
 
                 if promptExpanded {
-                    TextEditor(text: $promptDraft)
-                        .font(TelosType.body)
-                        .foregroundStyle(TelosColor.textPrimary)
-                        .scrollContentBackground(.hidden)
-                        .frame(minHeight: 140, maxHeight: 240)
-                        .padding(TelosSpace.s)
-                        .background(TelosColor.surfaceInset,
-                                    in: RoundedRectangle(cornerRadius: TelosRadius.control, style: .continuous))
-                        .overlay(RoundedRectangle(cornerRadius: TelosRadius.control, style: .continuous)
-                            .strokeBorder(TelosColor.line, lineWidth: TelosStroke.line))
-                        .onChangeCompat(of: promptDraft) { newValue in
-                            coach.customSystemPrompt = newValue
-                        }
-                        .accessibilityLabel("Coach instructions editor")
-
-                    HStack {
-                        Spacer()
-                        Button {
-                            coach.resetSystemPrompt()
-                            promptDraft = coach.customSystemPrompt
-                        } label: {
-                            Label("Reset to default", systemImage: "arrow.uturn.backward")
-                                .font(TelosType.footnote)
-                                .labelStyle(.titleAndIcon)
-                                .frame(minHeight: TelosSpace.hitTarget)
-                        }
-                        .buttonStyle(.plain)
-                        .foregroundStyle(StrandPalette.accent)
-                        .disabled(!coach.hasCustomSystemPrompt)
-                        .accessibilityLabel("Reset coach instructions to default")
-                    }
+                    // Its own view with its own text: see `CoachPromptEditor`.
+                    CoachPromptEditor(coach: coach, initial: coach.customSystemPrompt)
                 }
             }
         }

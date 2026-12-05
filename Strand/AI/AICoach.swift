@@ -1060,7 +1060,7 @@ final class AICoachEngine: ObservableObject {
         appendMessage(placeholder)
         var accumulated = ""
         // PERF: every `messages` write re-parses the whole reply as Markdown in the transcript, and
-        // providers stream many small chunks per frame. Coalesce to at most one write per ~16 ms; the
+        // providers stream many small chunks per frame. Coalesce to at most one write per ~100 ms; the
         // final text is always written below (success and error paths alike), and `finish()` on exit
         // guarantees a late flush can never overwrite it.
         let throttle = CoachStreamThrottle { text in
@@ -1150,7 +1150,7 @@ final class AICoachEngine: ObservableObject {
         let placeholder = ChatMessage(role: .assistant, text: prefix)
         appendMessage(placeholder)
         var accumulated = ""
-        // PERF: coalesced like `send` — at most one `messages` write per ~16 ms; the final text is
+        // PERF: coalesced like `send` — at most one `messages` write per ~100 ms; the final text is
         // always written below, and `finish()` on exit stops any late flush.
         let throttle = CoachStreamThrottle { text in
             if let lastIdx = self.messages.indices.last,
@@ -2036,53 +2036,65 @@ final class AICoachEngine: ObservableObject {
     }
 }
 
-/// Coalesces a streamed reply's `messages` writes to at most one per ~16 ms (one frame). Each write
-/// re-renders the transcript and re-parses the whole reply as Markdown, and providers deliver many small
-/// chunks per frame. A chunk that lands inside the window marks the latest text pending and schedules a
-/// single trailing flush, so a stream that pauses still shows everything it has sent. `finish()` stops
-/// all further writes — callers always write the FINAL text themselves after the stream ends, so the
-/// settled message is byte-identical to the unthrottled path.
-@MainActor
-final class CoachStreamThrottle {
-    private static let interval: TimeInterval = 0.016
-    private let publish: (String) -> Void
+/// Coalesces a streamed reply's `messages` writes to at most one per ~100 ms. Each write re-renders the
+/// reply and re-parses ALL of it as Markdown (MarkdownUI has no incremental parse), so per-frame writes
+/// kept the main thread busy for the whole stream and scrolling stuttered; ten updates a second still
+/// read as live typing. A chunk marks the latest text pending and schedules a single flush, so a stream
+/// that pauses still shows everything it has sent. `finish()` stops all further writes — callers always
+/// write the FINAL text themselves after the stream ends, so the settled message is byte-identical to the
+/// unthrottled path.
+///
+/// `submit` is called from the provider's stream loop, which runs OFF the main actor (the provider clients
+/// are nonisolated), so it used to write `messages` from a background thread. The state is now behind a
+/// lock and the write itself always hops to the main actor.
+final class CoachStreamThrottle: @unchecked Sendable {
+    private static let interval: TimeInterval = 0.1
+    private let publish: @MainActor (String) -> Void
+    private let lock = NSLock()
     private var latest = ""
     private var lastPublish: TimeInterval = -.infinity
     private var pending = false
     private var finished = false
 
-    init(publish: @escaping (String) -> Void) {
+    init(publish: @escaping @MainActor (String) -> Void) {
         self.publish = publish
     }
 
     func submit(_ text: String) {
+        lock.lock()
+        defer { lock.unlock() }
         guard !finished else { return }
         latest = text
-        guard !pending else { return }   // a trailing flush is already scheduled; it will take `latest`
-        let now = ProcessInfo.processInfo.systemUptime
-        let elapsed = now - lastPublish
-        if elapsed >= Self.interval {
-            lastPublish = now
-            publish(text)
-        } else {
-            pending = true
-            let delay = Self.interval - elapsed
-            Task { [weak self] in
-                try? await Task.sleep(nanoseconds: UInt64(max(0, delay) * 1_000_000_000))
-                self?.flushPending()
+        guard !pending else { return }   // a flush is already scheduled; it will take `latest`
+        pending = true
+        let elapsed = ProcessInfo.processInfo.systemUptime - lastPublish
+        let delay = max(0, Self.interval - elapsed)
+        Task { @MainActor [weak self] in
+            if delay > 0 {
+                try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
             }
+            self?.flushPending()
         }
     }
 
     func finish() {
+        lock.lock()
         finished = true
         pending = false
+        lock.unlock()
     }
 
+    @MainActor
     private func flushPending() {
-        guard pending, !finished else { return }
+        lock.lock()
+        guard pending, !finished else {
+            lock.unlock()
+            return
+        }
         pending = false
         lastPublish = ProcessInfo.processInfo.systemUptime
-        publish(latest)
+        let text = latest
+        lock.unlock()
+        publish(text)
     }
 }

@@ -361,9 +361,15 @@ final class ProjectionSource: ObservableObject {
     }
 
 
+    /// Why steps have no projection. It names the REAL bar: the gate wants 70 % of the window AND 14 days, so
+    /// on a 28-day window that is 20 days, not the 14 this line used to print. It also says what counts,
+    /// because the Home tile shows estimated steps that the gate rightly does not take as measured.
     static func stepsNotMeasured(_ gate: StepGate) -> String {
-        "Steps are not calibrated yet (\(gate.reliableDays) of \(WeekPlanEngine.stepMinReliableDays) reliable days "
-            + "needed in the last \(gate.windowDays)) — no projection until they are measured"
+        let needed = max(WeekPlanEngine.stepMinReliableDays,
+                         Int((WeekPlanEngine.stepMinReliableFraction * Double(gate.windowDays)).rounded(.up)))
+        return "Steps have no trend yet: \(gate.reliableDays) of the \(needed) measured days it needs in the last "
+            + "\(gate.windowDays). Measured means counted by the iPhone (Apple Health) or by a calibrated strap; "
+            + "estimated steps (\u{201C}est.\u{201D}) do not count."
     }
 
     /// Days with steps resolved exactly as Today and the week plan resolve them (the S3 gate's input) —

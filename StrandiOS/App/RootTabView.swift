@@ -442,7 +442,13 @@ struct RootTabView: View {
         // the Coach's input row sat under the bar. Stacking the bar BELOW the tabs makes the clearance
         // physical: every tab ends where the bar begins, with no inset to propagate. The bar leaves the
         // layout while the keyboard is up, so the keyboard-avoiding composer gets the whole height.
-        VStack(spacing: 0) {
+        //
+        // FLOATING AGAIN, OVER A FADING SCRIM (owner, 2026-12: "no black background behind the bar, a dark
+        // transparency, very light at the top and darker further down"). Content scrolls beneath the bar and
+        // fades out under it. The clearance stays physical where it has to be: the Coach tab (its input row)
+        // gets real bottom padding while it is open, every other stack a bottom safe-area inset, which is
+        // what scroll content needs to end above the bar and still scroll beneath it.
+        ZStack(alignment: .bottom) {
         TabView(selection: nativeTabSelection) {
             // HOME is the day you are in (the reference's house). Its hero belongs to Today itself
             // (LiquidTodayView); the shell only hosts it.
@@ -467,6 +473,8 @@ struct RootTabView: View {
         // itself, so it reaches every tab root and none of the sheets below — they are attached further out
         // and do not inherit it.
         .environment(\.noopBackgroundCovered, backgroundCovered || momentShowing)
+        // The Coach's physical clearance (see above): its input row ends where the bar begins.
+        .padding(.bottom, selectedTab == 3 && !keyboardVisible ? Self.tabBarClearance : 0)
         // THE LEVEL STRIP, over every tab. An overlay rather than a toolbar: the radar hangs a third of
         // its own height past the bar's bottom edge, and a toolbar clips its content.
         //
@@ -497,7 +505,20 @@ struct RootTabView: View {
         if !keyboardVisible {
             TelosTabBar(items: tabBarItems, selected: selectedTab, onSelect: selectTab)
                 .padding(.top, TelosSpace.xxs)
-                .background(StrandPalette.surfaceBase.ignoresSafeArea(edges: .bottom))
+                .background(alignment: .bottom) {
+                    // The scrim: clear where it starts above the bar, darker toward the screen's bottom edge.
+                    // One static gradient, no blur (the bar's cost rule).
+                    LinearGradient(stops: [
+                        .init(color: StrandPalette.surfaceBase.opacity(0), location: 0),
+                        .init(color: StrandPalette.surfaceBase.opacity(0.35), location: 0.35),
+                        .init(color: StrandPalette.surfaceBase.opacity(0.75), location: 0.7),
+                        .init(color: StrandPalette.surfaceBase.opacity(0.92), location: 1),
+                    ], startPoint: .top, endPoint: .bottom)
+                    .padding(.top, -Self.scrimOverhang)
+                    .ignoresSafeArea(edges: .bottom)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+                }
         }
         }
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
@@ -944,6 +965,11 @@ struct RootTabView: View {
 
     /// - Parameter a11yLabel: what VoiceOver reads instead of `title`, for an item whose state the visible
     ///   label cannot carry (the Focus tab's "meditation still open" badge). `nil` = read the title.
+    /// The room the floating bar takes above the bottom safe area: its top gap, its height, its bottom gap.
+    static let tabBarClearance: CGFloat = TelosTabBarMetrics.contentInset + TelosSpace.xxs
+    /// How far the bar's scrim reaches above the bar, where content starts to fade.
+    static let scrimOverhang: CGFloat = 36
+
     private func tab<V: View>(_ view: V, _ title: LocalizedStringKey, _ icon: String, tag: Int,
                               path: Binding<NavigationPath>, scrollSignal: Int,
                               a11yLabel: LocalizedStringKey? = nil) -> some View {
@@ -976,8 +1002,11 @@ struct RootTabView: View {
         // THE FLOATING BAR'S ROOM, on the stack so every pushed screen gets it too: scroll content ends above
         // the bar (and still scrolls beneath it), bottom-pinned rows (the coach's input) sit above it. Drops
         // to zero while the keyboard is up, when the bar steps aside.
-        // (No bottom inset: the tab bar is stacked below the tabs in `shellCore`, so content already ends
-        // above it.)
+        // The bar's room for scroll content (it ends above the bar and scrolls beneath it). None on the Coach,
+        // which gets physical padding instead (`shellCore`), and none while the keyboard is up.
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            Color.clear.frame(height: keyboardVisible || tag == 3 ? 0 : Self.tabBarClearance)
+        }
         // Drive this tab's root scroll-to-top on an at-root re-tap (#198 follow-up); read by ScreenScaffold
         // / LiquidTodayView inside. Only THIS tab's token changes on its reselect, so the others don't scroll.
         .environment(\.scrollToTopSignal, scrollSignal)
@@ -1101,8 +1130,9 @@ struct RootTabView: View {
         }
         // The system bar hidden for the whole stack, and the floating bar's room — as in `tab(...)`.
         .toolbar(.hidden, for: .tabBar)
-        // (No bottom inset: the tab bar is stacked below the tabs in `shellCore`, so content already ends
-        // above it.)
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            Color.clear.frame(height: keyboardVisible ? 0 : Self.tabBarClearance)
+        }
         // Scroll the More index to the top on an at-root re-tap (#198 follow-up); read by its ScreenScaffold.
         .environment(\.scrollToTopSignal, scrollSignal)
         .tabItem { Label("More", systemImage: "ellipsis") }

@@ -30,15 +30,93 @@ final class TreadmillTestTests: XCTestCase {
         XCTAssertGreaterThan(r.spread, 0)
     }
 
-    func testThePlanWarmsUpOnceAndOnlyGetsSteeper() {
-        XCTAssertEqual(TreadmillTest.plan.filter(\.isWarmup).count, 1)
-        let grades = TreadmillTest.plan.map(\.gradePercent)
-        XCTAssertEqual(grades, grades.sorted())
-        for s in TreadmillTest.plan {
+    func testThePlanIsFixed() {
+        let plan = TreadmillTest.plan
+        XCTAssertEqual(plan.count, 8)
+        XCTAssertEqual(plan.first?.kind, .warmup)
+        XCTAssertEqual(plan.last?.kind, .cooldown)
+        XCTAssertEqual(plan.filter(\.isWork).count, TreadmillTest.workStageCount)
+        XCTAssertEqual(TreadmillTest.workStageCount, 6)
+        XCTAssertEqual(TreadmillTest.totalSeconds(), 25 * 60)
+        let work = plan.filter(\.isWork)
+        XCTAssertEqual(work.map(\.gradePercent), [2, 4, 6, 8, 10, 12])
+        XCTAssertTrue(work.allSatisfy { $0.speedKmh == 5.5 && $0.seconds == 180 })
+        XCTAssertEqual(plan[0].speedKmh, 4.5)
+        XCTAssertEqual(plan[0].seconds, 240)
+        XCTAssertEqual(plan[7].speedKmh, 4.0)
+        XCTAssertEqual(plan[7].seconds, 180)
+        XCTAssertEqual(plan[7].gradePercent, 0)
+        for s in plan {
             XCTAssertNotNil(TreadmillTest.cost(speedKmh: s.speedKmh, gradePercent: s.gradePercent))
             XCTAssertGreaterThan(s.seconds, TreadmillTest.readingSeconds)
         }
         XCTAssertEqual(TreadmillTest.ceiling(hrMax: 200), 170, accuracy: 1e-9)
+    }
+
+    func testAFloorLiftsOnlyWarmUpAndCoolDown() {
+        let plan = TreadmillTest.planned(lowestGrade: 1)
+        XCTAssertEqual(plan.first?.gradePercent, 1)
+        XCTAssertEqual(plan.last?.gradePercent, 1)
+        XCTAssertEqual(plan.filter(\.isWork).map(\.gradePercent), TreadmillTest.workGrades)
+        XCTAssertEqual(TreadmillTest.totalSeconds(plan), 1500)
+    }
+
+    func testUnitConversions() {
+        // 5 on a percent treadmill is 5 m per 100 m, not 50 %.
+        XCTAssertEqual(TreadmillTest.degrees(fromGradePercent: 5), 2.8624, accuracy: 1e-3)
+        XCTAssertEqual(TreadmillTest.degrees(fromGradePercent: 100), 45, accuracy: 1e-9)
+        XCTAssertEqual(TreadmillTest.gradePercent(fromDegrees: TreadmillTest.degrees(fromGradePercent: 6)), 6,
+                       accuracy: 1e-9)
+        XCTAssertEqual(TreadmillTest.mph(fromKmh: 1.609344), 1, accuracy: 1e-12)
+        XCTAssertEqual(TreadmillTest.mph(fromKmh: 5.5), 3.4175, accuracy: 1e-3)
+        XCTAssertEqual(TreadmillTest.kmh(fromMph: TreadmillTest.mph(fromKmh: 4.5)), 4.5, accuracy: 1e-12)
+    }
+
+    func testTheFullPlanWalksTwoPointOneFiveKilometres() {
+        // 4.5 km/h × 4 min + 5.5 × 18 min + 4.0 × 3 min = 300 + 1650 + 200 m.
+        let legs = TreadmillTest.plan.map { (speedKmh: $0.speedKmh, seconds: Double($0.seconds)) }
+        XCTAssertEqual(TreadmillTest.distanceMeters(legs), 2150, accuracy: 1e-6)
+        XCTAssertEqual(TreadmillTest.distanceMeters([]), 0)
+    }
+
+    func testStagesCompareAtTheSameWorkloadOnly() throws {
+        let before = [TreadmillTest.StageHeart(stage: 1, speedKmh: 5.5, gradePercent: 2, heartRate: 110),
+                      TreadmillTest.StageHeart(stage: 2, speedKmh: 5.5, gradePercent: 4, heartRate: 120)]
+        let now = [TreadmillTest.StageHeart(stage: 1, speedKmh: 5.5, gradePercent: 2, heartRate: 106),
+                   TreadmillTest.StageHeart(stage: 2, speedKmh: 5.0, gradePercent: 4, heartRate: 115)]
+        let c = TreadmillTest.compare(now, with: before)
+        XCTAssertEqual(c.count, 2)
+        XCTAssertEqual(try XCTUnwrap(c[0].delta), -4, accuracy: 1e-9)
+        XCTAssertNil(c[1].before, "a changed speed is not the same work")
+        XCTAssertEqual(try XCTUnwrap(TreadmillTest.meanChange(c)), -4, accuracy: 1e-9)
+        XCTAssertNil(TreadmillTest.meanChange([]))
+    }
+
+    func testTheLogRoundTrips() throws {
+        let log = TreadmillTest.Log(at: Date(timeIntervalSince1970: 1_790_000_000), vo2max: 42.5, spread: 1.2,
+                                    stages: [TreadmillTest.StageHeart(stage: 3, speedKmh: 5.5, gradePercent: 6,
+                                                                      heartRate: 128.5)])
+        let data = try JSONEncoder().encode([log])
+        XCTAssertEqual(try JSONDecoder().decode([TreadmillTest.Log].self, from: data), [log])
+    }
+
+    func testSaturdayRemindersSkipATestedWeek() throws {
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = try XCTUnwrap(TimeZone(identifier: "UTC"))
+        // Wednesday 2026-12-02 12:00 UTC.
+        let wednesday = try XCTUnwrap(cal.date(from: DateComponents(year: 2026, month: 12, day: 2, hour: 12)))
+        let all = TreadmillTest.reminderDates(now: wednesday, lastTest: nil, weeks: 3, calendar: cal)
+        XCTAssertEqual(all.count, 3)
+        let first = try XCTUnwrap(all.first)
+        XCTAssertEqual(cal.component(.weekday, from: first), 7)
+        XCTAssertEqual(cal.component(.day, from: first), 5)
+        XCTAssertEqual(cal.component(.hour, from: first), 9)
+        XCTAssertEqual(all[1].timeIntervalSince(all[0]), 7 * 86_400, accuracy: 1)
+        // Tested on Monday: this Saturday stays quiet, the next ones remind.
+        let monday = try XCTUnwrap(cal.date(from: DateComponents(year: 2026, month: 11, day: 30, hour: 18)))
+        let rest = TreadmillTest.reminderDates(now: wednesday, lastTest: monday, weeks: 3, calendar: cal)
+        XCTAssertEqual(rest.count, 2)
+        XCTAssertEqual(rest.first, all[1])
     }
 
     func testTheBodyModelNeedsNoWaist() throws {

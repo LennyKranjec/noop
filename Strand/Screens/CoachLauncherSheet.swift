@@ -21,13 +21,16 @@ struct CoachLauncherSheet: View {
 
     @State private var draft = ""
     @FocusState private var composerFocused: Bool
+    /// `isConfigured`, read once when the sheet opens. It reads the Keychain, and `body` runs on every
+    /// keystroke in the field below; nothing in this sheet can change it.
+    @State private var configured: Bool?
 
     var body: some View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
-                    if coach.isConfigured {
-                        configured
+                    if configured ?? coach.isConfigured {
+                        configuredContent
                     } else {
                         unconfigured
                     }
@@ -35,6 +38,7 @@ struct CoachLauncherSheet: View {
                 .padding(16)
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
+            .onAppear { if configured == nil { configured = coach.isConfigured } }
             // PUTTING THE KEYBOARD AWAY, the same two ways the Coach screen does it: dragging the
             // sheet's own content lowers it, and the keyboard bar below carries an explicit Done.
             // Without either, focusing this composer left send-or-nothing as the only way out of a
@@ -62,7 +66,7 @@ struct CoachLauncherSheet: View {
     // MARK: Configured — suggestions + a compact composer
 
     @ViewBuilder
-    private var configured: some View {
+    private var configuredContent: some View {
         Text("Ask about your charge, effort, rest and workouts, grounded in your own numbers.")
             .font(TelosType.footnote)
             .foregroundStyle(TelosColor.textSecondary)

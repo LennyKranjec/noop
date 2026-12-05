@@ -9,6 +9,10 @@ import StrandDesign
 // SAVES AS YOU EDIT. A routine is a handful of times and a line or two, and a Save button on a form
 // this short is a button people forget to press and then wonder why the coach still thinks they train
 // at six.
+//
+// BUT NOT PER KEYSTROKE. Each text field keeps its own text and hands it over once the typing pauses
+// (`RoutineTextField`), on Return and when it loses focus. Bound straight to `routines`, every letter
+// re-rendered the whole form (five date pickers included) and re-encoded and wrote the whole set.
 
 struct RoutinesView: View {
     @State private var routines = CoachRoutines.read()
@@ -31,9 +35,13 @@ struct RoutinesView: View {
             StrandCard {
                 VStack(alignment: .leading, spacing: 10) {
                     header("TRAINING")
-                    field("e.g. Gym Mon/Wed/Fri 18:00, long run Sunday morning", text: $routines.training)
+                    field("e.g. Gym Mon/Wed/Fri 18:00, long run Sunday morning", value: routines.training) { new in
+                        update { $0.training = new }
+                    }
                     header("MEALS")
-                    field("e.g. Breakfast 07:00, lunch 12:30, dinner 19:00", text: $routines.meals)
+                    field("e.g. Breakfast 07:00, lunch 12:30, dinner 19:00", value: routines.meals) { new in
+                        update { $0.meals = new }
+                    }
                 }
             }
 
@@ -44,11 +52,25 @@ struct RoutinesView: View {
                         .font(StrandFont.footnote)
                         .foregroundStyle(StrandPalette.textTertiary)
                         .fixedSize(horizontal: false, vertical: true)
-                    ForEach($routines.entries) { $entry in
+                    ForEach(routines.entries) { entry in
                         HStack(alignment: .top, spacing: 8) {
                             VStack(spacing: 6) {
-                                field("What", text: $entry.title)
-                                field("When / details", text: $entry.detail)
+                                // By id, not by index: a field that commits as its row is removed finds
+                                // nothing and writes nothing.
+                                field("What", value: entry.title) { new in
+                                    update { set in
+                                        if let i = set.entries.firstIndex(where: { $0.id == entry.id }) {
+                                            set.entries[i].title = new
+                                        }
+                                    }
+                                }
+                                field("When / details", value: entry.detail) { new in
+                                    update { set in
+                                        if let i = set.entries.firstIndex(where: { $0.id == entry.id }) {
+                                            set.entries[i].detail = new
+                                        }
+                                    }
+                                }
                             }
                             Button {
                                 routines.entries.removeAll { $0.id == entry.id }
@@ -92,12 +114,73 @@ struct RoutinesView: View {
             .foregroundStyle(StrandPalette.textSecondary)
     }
 
-    private func field(_ prompt: String, text: Binding<String>) -> some View {
-        TextField(prompt, text: text, axis: .vertical)
+    private func field(_ prompt: String, value: String,
+                       onCommit: @escaping (String) -> Void) -> some View {
+        RoutineTextField(prompt: prompt, value: value, onCommit: onCommit)
+    }
+
+    /// Apply a field's committed text and save at once. Written here as well as by the `onChange` above,
+    /// because a field also commits as the screen goes away, when that `onChange` may no longer run.
+    private func update(_ change: (inout CoachRoutineSet) -> Void) {
+        var next = routines
+        change(&next)
+        guard next != routines else { return }
+        routines = next
+        CoachRoutines.write(next)
+    }
+}
+
+/// One routine text field. Holds its own text while it is edited, so a keystroke re-renders this field
+/// only, and commits 400 ms after the typing pauses, on Return, on losing focus and on going away.
+private struct RoutineTextField: View {
+    let prompt: String
+    /// The committed text, as the form holds it.
+    let value: String
+    let onCommit: (String) -> Void
+
+    @State private var local: String
+    @State private var commitTask: Task<Void, Never>?
+    @FocusState private var focused: Bool
+
+    init(prompt: String, value: String, onCommit: @escaping (String) -> Void) {
+        self.prompt = prompt
+        self.value = value
+        self.onCommit = onCommit
+        _local = State(initialValue: value)
+    }
+
+    var body: some View {
+        TextField(prompt, text: $local, axis: .vertical)
             .font(StrandFont.body)
             .lineLimit(1...4)
             .padding(10)
             .background(StrandPalette.surfaceInset, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .focused($focused)
+            .onSubmit { commit() }
+            .onChangeCompat(of: local) { _ in scheduleCommit() }
+            .onChangeCompat(of: focused) { isFocused in
+                if !isFocused { commit() }
+            }
+            // A change from outside the field (never while it is being typed in).
+            .onChangeCompat(of: value) { outside in
+                if !focused, outside != local { local = outside }
+            }
+            .onDisappear { commit() }
+    }
+
+    private func scheduleCommit() {
+        commitTask?.cancel()
+        commitTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 400_000_000)
+            guard !Task.isCancelled else { return }
+            commit()
+        }
+    }
+
+    private func commit() {
+        commitTask?.cancel()
+        guard local != value else { return }
+        onCommit(local)
     }
 }
 

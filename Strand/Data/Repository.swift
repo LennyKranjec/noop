@@ -1802,7 +1802,9 @@ final class Repository: ObservableObject {
             hrMax = StrainScorer.estimateHRmax(workoutPeaks, age: ageYears).0
         }
         let sessions = workouts.compactMap { w -> VO2MaxEstimator.Session? in
-            guard let d = w.distanceM, let hr = w.avgHr else { return nil }
+            // The guided test's own walk is uphill; read flat it would drag the estimate down.
+            guard w.notes != Repository.treadmillTestWorkoutNote, let d = w.distanceM, let hr = w.avgHr
+            else { return nil }
             return VO2MaxEstimator.Session(start: Date(timeIntervalSince1970: TimeInterval(w.startTs)),
                                            durationS: w.durationS ?? Double(w.endTs - w.startTs),
                                            distanceM: d, avgHr: Double(hr))
@@ -1871,6 +1873,8 @@ final class Repository: ObservableObject {
     private static let treadmillTestSource = "treadmillTest"
     /// How long a guided test stands for the wearer's VO₂max.
     nonisolated static let treadmillTestDays = 60
+    /// Marks the workout row a guided test saves.
+    nonisolated static let treadmillTestWorkoutNote = "VO₂max-Test"
 
     /// The last guided test's value while it is fresh, or nil.
     static func freshTreadmillTest(now: Date = Date(), _ d: UserDefaults = .standard) -> Double? {

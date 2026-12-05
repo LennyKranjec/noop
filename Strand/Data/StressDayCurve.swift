@@ -158,8 +158,45 @@ enum StressDayCurve {
             if let calm = EnergyBank.calmMinutes(hours: scored.hours) {
                 await repo.bankCalmMinutes(day: Repository.localDayKey(now), minutes: calm)
             }
+            // The Level's DAYTIME CALM, banked here too (owner, 2026-12: the focus part stayed empty). It was
+            // written only by the Home stress tile's own loop, so a day the tile never scrolled into view, or
+            // was never opened, banked nothing, and the part needs three days in seven.
+            await repo.bankDaytimeRmssd(hours: scored.hours, day: now)
+        }
+        // Past days that never got one, once per day and off this caller's path.
+        if backfilledDay != day {
+            backfilledDay = day
+            Task { @MainActor in await backfillDaytimeCalm(repo: repo, now: now, calendar: calendar) }
         }
         return (scored, day)
+    }
+
+    /// The local day the daytime-calm backfill last ran on.
+    @MainActor private static var backfilledDay: Int?
+
+    /// Scores each of the last `days` days that has no daytime calm banked and banks it, so the Level's focus
+    /// part does not wait a week after the bank started being written on every rescore. A day without enough
+    /// heart rate, or without enough still hours carrying R-R, banks nothing, as on the live path.
+    @MainActor
+    static func backfillDaytimeCalm(repo: Repository, now: Date, calendar: Calendar, days: Int = 7) async {
+        let banked = await repo.bankedDaytimeRmssd()
+        let todayStart = calendar.startOfDay(for: now)
+        for back in 1...max(1, days) {
+            guard let dayStart = calendar.date(byAdding: .day, value: -back, to: todayStart),
+                  let dayEnd = calendar.date(byAdding: .day, value: 1, to: dayStart) else { continue }
+            if banked[Repository.localDayKey(dayStart)] != nil { continue }
+            let from = Int(dayStart.timeIntervalSince1970)
+            let to = Int(dayEnd.timeIntervalSince1970) - 1
+            let hr = await repo.hrSamples(from: from, to: to, limit: 200_000)
+            guard hr.count >= DaytimeStress.minHourHRSamples else { continue }
+            let rr = await repo.rrIntervals(from: from, to: to, limit: 200_000)
+            let gravity = await repo.gravitySamplesUnion(from: from, to: to, limit: 200_000)
+            let tz = TimeZone.current.secondsFromGMT(for: dayStart)
+            let result = await runUnescalated {
+                DaytimeStress.analyze(hr: hr, rr: rr, gravity: gravity, tzOffsetSeconds: tz, mode: .dayRelative)
+            }
+            await repo.bankDaytimeRmssd(hours: result.hours, day: dayStart)
+        }
     }
 
     /// Days since the epoch on the LOCAL calendar.
@@ -183,5 +220,5 @@ enum StressDayCurve {
 
     /// Drops the memo so a test starts from a known state.
     @MainActor
-    static func resetForTest() { memo = nil; inFlight = nil }
+    static func resetForTest() { memo = nil; inFlight = nil; backfilledDay = nil }
 }

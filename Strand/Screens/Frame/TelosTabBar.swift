@@ -81,7 +81,9 @@ struct TelosTabBar: View {
             // Faux glass over live content: the ground at 94 % keeps the labels legible over whatever
             // scrolls beneath (there is no blur to do that job), the glass fill gives it its lift and the
             // hairline its edge. NO TOP GLOW (decision 19: a clinical look, no glow or halo).
-            shape.fill(TelosColor.canvasDeep.opacity(0.94))
+            // 0.86 since the bar floats over a fading scrim (owner, 2026-12): a touch of what lies beneath
+            // shows through, the scrim keeps the labels legible.
+            shape.fill(TelosColor.canvasDeep.opacity(0.86))
                 .overlay(shape.fill(TelosColor.glassFill))
                 .overlay(shape.strokeBorder(TelosColor.glassEdge, lineWidth: TelosStroke.line))
                 .telosElevation(.raised)

@@ -2581,6 +2581,7 @@ struct LiquidTodayView: View {
         } else {
             liveStrainLocal = nil
         }
+        // Written here, not in the batch below: `loadCloudDay`'s energy bank reads it while this runs.
         liveTodayStrain = liveStrainLocal
         if selectedDayOffset == 0, let liveStrainLocal {
             TodayView.publishLiveStrain(liveStrainLocal, day: selectedDayKey)
@@ -2590,19 +2591,16 @@ struct LiquidTodayView: View {
         // the Effort detail read the fresh one after each analysis pass.
         // Charge and Rest go stale the same way, so all three own scores are refreshed together here.
         let ownScores = await repo.noopScores(day: selectedDayKey)
-        noopEffort = ownScores.effort
-        noopCharge = ownScores.charge
-        noopRest = ownScores.rest
         // The tiers the engine persisted beside the app's own Charge / Rest for this day.
         let noopSource = repo.deviceId + "-noop"
-        chargeConfidence = Self.telosConfidence(await repo.series(
+        let newChargeConfidence = Self.telosConfidence(await repo.series(
             key: ScoreConfidence.SeriesKey.charge, source: noopSource, from: selectedDayKey, to: selectedDayKey)
             .last.flatMap { ScoreConfidence.from(ordinal: $0.value) })
-        restConfidence = Self.telosConfidence(await repo.series(
+        let newRestConfidence = Self.telosConfidence(await repo.series(
             key: ScoreConfidence.SeriesKey.rest, source: noopSource, from: selectedDayKey, to: selectedDayKey)
             .last.flatMap { ScoreConfidence.from(ordinal: $0.value) })
         // Today's line from the weekly movement plan, for the STATE card (HEALTH_V2 S3 hand-off).
-        weekGuidanceLine = WeekPlanSource.shared.guidance(for: Repository.localDayKey(Date()))?.line
+        let newWeekGuidanceLine = WeekPlanSource.shared.guidance(for: Repository.localDayKey(Date()))?.line
 
         async let restA = repo.exploreSeries(key: "sleep_performance", source: "my-whoop")
         async let stressA = repo.series(key: "stress", source: "my-whoop")
@@ -2635,7 +2633,7 @@ struct LiquidTodayView: View {
         // gravity ⇒ no sleep_performance point ever written) used to pin Rest to the weeks-old series tail
         // forever while Charge advanced; freshness-gate the tail-fallback so a stale tail falls through to
         // the Rest hero's No-Data/calibrating state (same empty treatment Effort uses) instead of freezing.
-        restScore = TodayView.freshRestScore(
+        let newRestScore = TodayView.freshRestScore(
             todayValue: restByDay[selectedDayKey], lastDay: restSeries.last?.day,
             lastValue: restSeries.last?.value, isTodaySelected: selectedDayOffset == 0,
             todayKey: selectedDayKey)
@@ -2660,7 +2658,7 @@ struct LiquidTodayView: View {
         // Queue 11a: SpO₂ candidate fallback — day-keyed for the tile's value lookup, windowed for its
         // detailed-mode sparkline below (same shape as `restByDay`/`kSparks["spo2"]` above).
         let spo2CandSeries = await spo2CandA
-        spo2CandidateByDay = Dictionary(spo2CandSeries.map { ($0.day, $0.value) }, uniquingKeysWith: { _, last in last })
+        let newSpo2CandidateByDay = Dictionary(spo2CandSeries.map { ($0.day, $0.value) }, uniquingKeysWith: { _, last in last })
         var winImportedKcal: [String: Double] = [:]
         for r in appleRowsForSpark where r.day >= sparkCutoff && r.day <= selectedDayKey {
             if let k = r.activeKcal { winImportedKcal[r.day] = max(winImportedKcal[r.day] ?? 0, k) }
@@ -2669,7 +2667,7 @@ struct LiquidTodayView: View {
         for r in sparkRows { if let k = r.activeKcalEst { winOnDeviceKcal[r.day] = k } }
         let energyKcalSpark: [(String, Double)] = Set(winImportedKcal.keys).union(winOnDeviceKcal.keys).sorted()
             .compactMap { day in (winImportedKcal[day] ?? winOnDeviceKcal[day]).map { (day, $0) } }
-        kSparks = [
+        let newSparks: [String: [(String, Double)]] = [
             "recovery": sparkRows.compactMap { r in r.recovery.map { (r.day, $0) } },
             "strain": sparkRows.compactMap { r in r.strain.map { (r.day, $0) } },
             "hrv": sparkRows.compactMap { r in r.avgHrv.map { (r.day, $0) } },
@@ -2690,34 +2688,34 @@ struct LiquidTodayView: View {
             "sleep_performance": restSeries.filter { $0.day >= sparkCutoff && $0.day <= selectedDayKey }
                 .map { ($0.day, $0.value) },
         ]
-        stress = await Task.detached(priority: .utility) {
+        let newStress = await Task.detached(priority: .utility) {
             StressModel(days: daysSnapshot, stored: storedStress)?.score
         }.value
         // History-wide latest banked (not day-scoped) but STALENESS-BOUNDED, exactly as the classic Today
         // tiles are: the newest point of a weekly series is only the current figure while it is still
         // inside the carry window, otherwise the card would render a weeks-old value as today's.
         let carryDay = Repository.logicalDayKey(Date())
-        fitnessAge = Repository.carriedSeriesValue(await fitA, todayKey: carryDay)
-        vo2max = Repository.carriedSeriesValue(await vo2A, todayKey: carryDay)   // #1391
-        vitality = Repository.carriedSeriesValue(await vitA, todayKey: carryDay)
+        let newFitnessAge = Repository.carriedSeriesValue(await fitA, todayKey: carryDay)
+        let newVo2max = Repository.carriedSeriesValue(await vo2A, todayKey: carryDay)   // #1391
+        let newVitality = Repository.carriedSeriesValue(await vitA, todayKey: carryDay)
         // Steps is a DAILY metric, so key it to the SELECTED day (like restScore above), not the history-wide
         // latest. Without this, swiping to a past day with no strap step count showed today's estimate (the
         // `.last` value) instead of that day's. Mirrors the classic Today's stepsEstByDay[selectedDayKey].
         let stepsByDay = Dictionary(stepsSeries.map { ($0.day, $0.value) }, uniquingKeysWith: { _, last in last })
-        stepsEst = stepsByDay[selectedDayKey] ?? (selectedDayOffset == 0 ? stepsSeries.last?.value : nil)
+        let newStepsEst = stepsByDay[selectedDayKey] ?? (selectedDayOffset == 0 ? stepsSeries.last?.value : nil)
         // Imported Apple Health steps for the SELECTED day (max across rows), the middle tier between the
         // measured strap count and the motion estimate. Health Connect is Android-only, so apple-health is
         // the sole import source on iOS. Mirrors Android `stepsForDay` (#377).
-        importedStepsDay = (await appleA).filter { $0.day == selectedDayKey }.compactMap { $0.steps }.max()
+        let newImportedStepsDay = (await appleA).filter { $0.day == selectedDayKey }.compactMap { $0.steps }.max()
         // #616: same-day imported active energy — the calorie fallback when the strap banked no on-device
         // HR estimate for the day, so the tile/card/detail agree (imported-first, mirrors steps).
-        importedActiveKcalDay = (await appleA).filter { $0.day == selectedDayKey }.compactMap { $0.activeKcal }.max()
+        let newImportedActiveKcalDay = (await appleA).filter { $0.day == selectedDayKey }.compactMap { $0.activeKcal }.max()
         // Awaited ONCE: the timestamps and the means have to come from the same read, or the segments
         // would describe a different series than the one drawn.
         let hrBuckets = await hrA
-        hrValues = hrBuckets.map { $0.bpm }
-        hrSegments = hrGapSegments(bucketTs: hrBuckets.map { $0.ts }, bucketSeconds: 300)
-        workouts = (await wkA).filter { $0.startTs >= from && $0.startTs < to }
+        let newHrValues = hrBuckets.map { $0.bpm }
+        let newHrSegments = hrGapSegments(bucketTs: hrBuckets.map { $0.ts }, bucketSeconds: 300)
+        let newWorkouts = (await wkA).filter { $0.startTs >= from && $0.startTs < to }
 
         let (chargeSource, effortSource, restSource) = await (chargeSourceA, effortSourceA, restSourceA)
         let sourceResolutions = [
@@ -2740,7 +2738,6 @@ struct LiquidTodayView: View {
                 )
             }
         }
-        heroProviderByMetric = providers
 
         // #today-hosted-cards: build the shared SleepModel that backs the hosted sleep cards, but ONLY when
         // at least one sleep-origin card is actually hosted — otherwise Today pays no extra Repository cost.
@@ -2748,11 +2745,12 @@ struct LiquidTodayView: View {
         // Sleep tab loads them, then handed to the SAME pure `SleepModel.build`, so a hosted card renders
         // numbers byte-identical to the Sleep tab. Reused by every SleepModel-backed hosted card (built once).
         let sleepOrigin = String(localized: "Sleep")
+        let newHostedSleepModel: SleepModel?
         if HostedCardPrefs.decodeEnabled(hostedCardsRaw).contains(where: { $0.origin == sleepOrigin }) {
             let hostedSessions = await repo.allSleepSessions()
             let hostedHabitual = await repo.habitualMidsleepSec()
             let hostedMotion = await repo.sessionMotions(sessions: hostedSessions)
-            hostedSleepModel = SleepModel.build(SleepModelInputs(
+            newHostedSleepModel = SleepModel.build(SleepModelInputs(
                 days: repo.days,
                 sleeps: repo.sleeps,
                 allSessions: hostedSessions,
@@ -2760,17 +2758,45 @@ struct LiquidTodayView: View {
                 habitualMidsleepSec: hostedHabitual,
                 motionByStart: hostedMotion))
         } else {
-            hostedSleepModel = nil
+            newHostedSleepModel = nil
         }
 
         // #2040: and today's stress, on the same "only when hosted" rule.
-        hostedStressHours = HostedCardPrefs.decodeEnabled(hostedCardsRaw).contains(.stressToday)
+        let newHostedStressHours: [DaytimeStress.HourPoint] = HostedCardPrefs.decodeEnabled(hostedCardsRaw).contains(.stressToday)
             ? (await StressDayCurve.today(repo: repo)?.result.timeline ?? [])
             : []
         // And the Asleep-duration card's trend, on the same rule (a pure function of `repo.days`).
-        hostedAsleepDuration = HostedCardPrefs.decodeEnabled(hostedCardsRaw).contains(.asleepDuration)
+        let newHostedAsleepDuration: AsleepDurationData? = HostedCardPrefs.decodeEnabled(hostedCardsRaw).contains(.asleepDuration)
             ? AsleepDurationData.build(days: repo.days)
             : nil
+
+        // PERF (loading): ONE write for everything read after the first await. Assigned as each read
+        // landed, every await in between let SwiftUI commit and re-run all of Today's body, a dozen
+        // passes per load while the push / scroll was running. The values are the same; they land
+        // together. The caches above stay early: `loadCloudDay` reads them while this is still running.
+        noopEffort = ownScores.effort
+        noopCharge = ownScores.charge
+        noopRest = ownScores.rest
+        chargeConfidence = newChargeConfidence
+        restConfidence = newRestConfidence
+        weekGuidanceLine = newWeekGuidanceLine
+        restScore = newRestScore
+        spo2CandidateByDay = newSpo2CandidateByDay
+        kSparks = newSparks
+        stress = newStress
+        fitnessAge = newFitnessAge
+        vo2max = newVo2max
+        vitality = newVitality
+        stepsEst = newStepsEst
+        importedStepsDay = newImportedStepsDay
+        importedActiveKcalDay = newImportedActiveKcalDay
+        hrValues = newHrValues
+        hrSegments = newHrSegments
+        workouts = newWorkouts
+        heroProviderByMetric = providers
+        hostedSleepModel = newHostedSleepModel
+        hostedStressHours = newHostedStressHours
+        hostedAsleepDuration = newHostedAsleepDuration
 
         // First load done — bring the hero gauges + sky to life now the launch churn has settled.
         if !dataLoaded { withAnimation(.easeIn(duration: 0.4)) { dataLoaded = true } }
