@@ -48,6 +48,10 @@ final class ProjectionSource: ObservableObject {
     @Published private(set) var trends: [String: MetricTrend] = [:]
     @Published private(set) var plans: [String: MetricPlan] = [:]
     @Published private(set) var weekly: [String: [WeeklyValue]] = [:]
+    /// The newest single reading of each metric that is read night by night or session by session (resting
+    /// HR, HRV, VO₂max, lifts). `weekly` holds only COMPLETE weeks, so its last value is last week's median,
+    /// which a goal chart must never label "today".
+    @Published private(set) var latestReading: [String: DatedValue] = [:]
     /// The main lifts (most sessions first) and every lift with an estimate.
     @Published private(set) var mainLifts: [String] = []
     @Published private(set) var allLifts: [String] = []
@@ -82,6 +86,20 @@ final class ProjectionSource: ObservableObject {
 
     /// Whether `current(m)` is the app-wide live Level figure (label it "now") rather than a week's value.
     func currentIsLive(_ m: ProjectionMetricID) -> Bool { liveLevelValue(m) != nil }
+
+    /// Metrics whose single newest reading means something on its own. Sums (minutes per week), steps (a
+    /// day in progress) and the wake-time spread are weekly figures and have none.
+    static func hasSingleReadings(_ m: ProjectionMetricID) -> Bool {
+        switch m.kind {
+        case .restingHR, .hrv, .vo2max, .e1rm: return true
+        default: return false
+        }
+    }
+
+    /// The newest single reading of `m` (see `latestReading`), nil for weekly-only metrics.
+    func latest(_ m: ProjectionMetricID) -> DatedValue? {
+        Self.hasSingleReadings(m) ? latestReading[m.id] : nil
+    }
 
     private func liveLevelValue(_ m: ProjectionMetricID) -> WeeklyValue? {
         guard let now = LevelBarModel.shared.trend?.now else { return nil }
@@ -240,6 +258,12 @@ final class ProjectionSource: ObservableObject {
             TrainingAge.from(weeksLogged: Int(now.timeIntervalSince($0) / (7 * 86_400)))
         }
 
+        // The newest single reading per metric, before the weekly fold drops the week in progress.
+        var latestOut: [String: DatedValue] = [:]
+        for (id, values) in daily {
+            if let last = values.filter({ $0.value.isFinite }).max(by: { $0.day < $1.day }) { latestOut[id] = last }
+        }
+
         // Weekly series.
         for (id, values) in daily {
             guard let metric = ProjectionMetricID(id: id) else { continue }
@@ -311,6 +335,7 @@ final class ProjectionSource: ObservableObject {
         trends = trendOut
         plans = planOut
         weekly = weeklyOut
+        latestReading = latestOut
         let ordered = lifts.sorted { ($0.sessions, $1.name) > ($1.sessions, $0.name) }.map { $0.name }
         mainLifts = Array(ordered.prefix(Self.mainLiftCount))
         allLifts = ordered

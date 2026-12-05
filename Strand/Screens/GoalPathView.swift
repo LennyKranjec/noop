@@ -54,8 +54,16 @@ struct GoalPathView: View {
         let trend = source.trend(m)
         let projection = trend.projection
         let week = projection?.currentWeek ?? ProjectionEngine.monday(of: today) ?? today
+        // "NOW" IS NOW (owner, 2026-12): the Level and its parts read the live figure, a night-by-night metric its
+        // newest reading. Only a weekly-only metric (minutes per week, steps, wake spread) falls back to the last
+        // complete week, and then it says so.
+        let reading = source.currentIsLive(m) ? nil : source.latest(m)
+        let nowValue = source.currentIsLive(m) ? source.current(m)?.value
+            : (reading?.value ?? assessment.current ?? source.current(m)?.value)
+        let nowLabel = source.currentIsLive(m) || reading?.day == today ? "Heute"
+            : (reading != nil ? "Zuletzt" : "Letzte Woche")
         let path = GoalPath(history: Array((source.weekly[m.id] ?? []).suffix(12)), currentWeek: week,
-                            now: assessment.current ?? source.current(m)?.value,
+                            now: nowValue,
                             target: assessment.goal.target, targetDate: assessment.goal.targetDate, today: today)
         VStack(alignment: .leading, spacing: TelosSpace.s) {
             if showsTitle {
@@ -70,7 +78,7 @@ struct GoalPathView: View {
                 }
             }
             HStack(spacing: TelosSpace.s) {
-                figure("Heute", path.now.map { m.formatWithUnit($0) } ?? TelosType.absent)
+                figure(nowLabel, path.now.map { m.formatWithUnit($0) } ?? TelosType.absent)
                 figure("Ziel", m.formatWithUnit(path.target))
                 figure("Abstand", path.distance.map { ($0 >= 0 ? "+" : "−") + m.formatWithUnit(abs($0)) } ?? TelosType.absent)
                 figure("Noch", "\(Int(path.targetWeeks.rounded(.up))) Wo.")
@@ -78,6 +86,11 @@ struct GoalPathView: View {
             GoalPathChart(metric: m, path: path, fit: projection?.fit, bands: projection?.bands ?? [],
                           tint: LookAheadStyle.tint(m))
                 .frame(height: 132)
+            Text(verbatim: nowLabel == "Letzte Woche"
+                 ? "Linie: Median je abgeschlossener Woche · großer Punkt: letzte Woche"
+                 : "Linie: Median je abgeschlossener Woche · großer Punkt: " + (nowLabel == "Heute" ? "heute" : "letzter Wert"))
+                .font(TelosType.caption)
+                .foregroundStyle(TelosColor.textTertiary)
             if let fit = projection?.fit {
                 Text(verbatim: trendText(fit, m))
                     .font(TelosType.caption)
@@ -206,9 +219,19 @@ private struct GoalPathChart: View {
             for b in shown { centre.addLine(to: CGPoint(x: px(Double(b.weeksAhead)), y: py(b.center))) }
             ctx.stroke(centre, with: .color(LookAheadStyle.trend), style: StrokeStyle(lineWidth: 1.5, dash: [5, 3]))
         }
+        // THE WEEKS AS ONE LINE (owner, 2026-12): loose dots read as noise; joined they read as a course.
+        if path.points.count > 1 {
+            var course = Path()
+            for (i, p) in path.points.enumerated() {
+                let c = CGPoint(x: px(Double(p.x)), y: py(Double(p.y)))
+                if i == 0 { course.move(to: c) } else { course.addLine(to: c) }
+            }
+            ctx.stroke(course, with: .color(tint.opacity(0.85)),
+                       style: StrokeStyle(lineWidth: 1.5, lineCap: .round, lineJoin: .round))
+        }
         for p in path.points {
             let c = CGPoint(x: px(Double(p.x)), y: py(Double(p.y)))
-            ctx.fill(Path(ellipseIn: CGRect(x: c.x - 2, y: c.y - 2, width: 4, height: 4)), with: .color(tint))
+            ctx.fill(Path(ellipseIn: CGRect(x: c.x - 2.5, y: c.y - 2.5, width: 5, height: 5)), with: .color(tint))
         }
         // Where the wearer is now, and the straight way to the goal.
         let end = CGPoint(x: px(path.targetWeeks), y: py(path.target))
