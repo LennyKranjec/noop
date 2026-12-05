@@ -130,6 +130,14 @@ enum CoachExtraContext {
         func dayKey(_ back: Int) -> String {
             Repository.localDayKey(Date().addingTimeInterval(-Double(back) * 86_400))
         }
+        // PERF: these reads do not depend on one another, so they start together instead of one after the
+        // other (the stress curve scores off the main actor meanwhile). Each section below still reads its
+        // own result in its own place, so the text is unchanged.
+        async let curveRead = StressDayCurve.today(repo: repo)
+        async let meditationRead = repo.meditationMinutesByDay(days: 8)
+        let noopSource = "\(repo.deviceId)-noop"
+        async let vo2Read = repo.series(key: Repository.noopVo2Key, source: noopSource, days: 120)
+        async let strengthRead = repo.series(key: StrengthIndex.key, source: "lifting", days: 120)
 
         // 1. THE DREAM JOURNAL IS LAST, not here. It used to be the FIRST section, in front of the
         // journal, the water, the day, the quests and the level: several hundred characters of half-awake
@@ -181,7 +189,7 @@ enum CoachExtraContext {
         if let live = LiveStressMonitor.shared.current {
             day.append(String(format: "  Stress right now (the last 10 minutes of %@, at rest, 0-3): %.1f", today, live))
         }
-        if let curve = await StressDayCurve.today(repo: repo) {
+        if let curve = await curveRead {
             let scored = curve.result.hours.compactMap { h -> String? in
                 guard let level = h.level else { return nil }
                 return String(format: "%02d:00 %.1f", h.hour, level)
@@ -192,7 +200,7 @@ enum CoachExtraContext {
         }
 
         // 6. Meditation minutes, last seven days.
-        let meditation = await repo.meditationMinutesByDay(days: 8)
+        let meditation = await meditationRead
         let sat = (0..<7).compactMap { back -> String? in
             guard let m = meditation[dayKey(back)], m > 0 else { return nil }
             return "\(dayKey(back)) \(Int(m.rounded())) min"
@@ -226,8 +234,8 @@ enum CoachExtraContext {
         if !missing.isEmpty {
             body.append("  The level is computed WITHOUT: " + missing.map(\.label).joined(separator: ", "))
         }
-        var vo2 = await repo.series(key: Repository.noopVo2Key, source: "\(repo.deviceId)-noop", days: 120)
-        if vo2.isEmpty { vo2 = await repo.series(key: "vo2max_est", source: "\(repo.deviceId)-noop", days: 120) }
+        var vo2 = await vo2Read
+        if vo2.isEmpty { vo2 = await repo.series(key: "vo2max_est", source: noopSource, days: 120) }
         vo2.sort { $0.day < $1.day }
         if let last = vo2.last {
             var line = String(format: "  VO2max (the app's own estimate from runs, walks and weekly zones): %.1f ml/kg/min on %@",
@@ -237,7 +245,7 @@ enum CoachExtraContext {
             }
             body.append(line)
         }
-        let strength = await repo.series(key: StrengthIndex.key, source: "lifting", days: 120).sorted { $0.day < $1.day }
+        let strength = await strengthRead.sorted { $0.day < $1.day }
         if let last = strength.last {
             var line = String(format: "  Strength index (best estimated 1RM over each lift's own median; 1.0 = typical): %.2f on %@",
                               last.value, last.day)

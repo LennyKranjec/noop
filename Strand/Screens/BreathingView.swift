@@ -30,13 +30,15 @@ struct BreathingView: View {
 private struct BreathingContent: View {
 
     /// NOT observed (§2.1 rule 5): the model is CALLED (buzz, realtime HR, the controller) and its one
-    /// displayed field, the spike-filtered `bpm`, arrives through a de-duplicated subscription below.
+    /// displayed field, the spike-filtered `bpm`, arrives through a de-duplicated subscription in the
+    /// leaves that show it (`BreathBpmReader`).
     @Environment(\.appModelRef) private var modelRef
     private var model: AppModel { requireAppModel(modelRef) }
-    @State private var bpm: Int?
-    /// The first pass reads the model directly (observes nothing) until the subscription lands.
-    private var currentBpm: Int? { bpm ?? model.bpm }
-    @EnvironmentObject private var live: LiveState
+    /// `LiveState` is NOT observed here either: it publishes on every strap packet, which re-ran this whole
+    /// body (the orb, the pills, the cards) several times a second. Only the small leaves that show a live
+    /// value own it (`BreathRRTap`, `BreathHapticsPill`, `BreathHeartRateTile`, …). The live RMSSD sits in
+    /// `@State`, which does not observe it; only the tile and the coherence card that show it do.
+    @State private var hrvFeed = BreathLiveHRV()
     /// When the user has Reduce Motion on, the large repeating inhale/exhale orb zoom is
     /// suppressed — the breath is cued by the phase word + haptics instead. (a11y)
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -51,7 +53,8 @@ private struct BreathingContent: View {
     @StateObject private var fallbackNudge = StressNudgeCenter()
     @Environment(\.stressNudgeCenter) private var injectedNudge
 
-    private var controller: BiofeedbackController { controllerBox.controller(model: model, live: live) }
+    /// `model.live` is the instance the environment carries; handing it over observes nothing.
+    private var controller: BiofeedbackController { controllerBox.controller(model: model, live: model.live) }
     private var nudgeCenter: StressNudgeCenter { injectedNudge ?? fallbackNudge }
 
     // MARK: Mode
@@ -134,10 +137,6 @@ private struct BreathingContent: View {
     @State private var sessionSeconds: Int = 0
     @State private var breathCount: Int = 0
 
-    /// Rolling buffer of the most recent R-R intervals (ms) for RMSSD.
-    @State private var rrBuffer: [Int] = []
-    @State private var rmssd: Double? = nil
-
     /// The honest session flow around the pacer (HEALTH_V2 S4): 90 s quiet reading → the pacer →
     /// 90 s quiet reading, scored from two gated quiet windows. Replaces the old "+X % vs start · peak Y ms"
     /// outcome (H10): that figure came from 30 uncleaned beats against a start that could be two beats,
@@ -158,8 +157,6 @@ private struct BreathingContent: View {
 
     private let phaseTimer = Timer.publish(every: 0.05, on: .main, in: .common).autoconnect()
     private let secondTimer = Timer.publish(every: 1.0, on: .main, in: .common).autoconnect()
-
-    private let rrWindow = 30
 
     /// The user's locked resonance pace, read fresh each render (set by the sweep).
     private var lockedBpm: Double? { BiofeedbackPrefs.lockedPace }
@@ -198,10 +195,16 @@ private struct BreathingContent: View {
 
             switch mode {
             case .breathe:   breatheMode
-            case .resonance: ResonanceModeView(controller: controller, live: live, lockedBpm: lockedBpm)
-            case .calm:      CalmModeView(controller: controller, live: live, bpm: currentBpm)
+            case .resonance: ResonanceModeView(controller: controller, lockedBpm: lockedBpm)
+            case .calm:      BreathBpmReader { bpm in CalmModeView(controller: controller, bpm: bpm) }
             }
         }
+        // rrSeq-keyed: equal consecutive packets both count (see RRPacketObserver.swift). Received in a
+        // leaf that draws nothing, so a packet does not re-run this body.
+        .background(BreathRRTap { rr in
+            hrvFeed.ingest(rr)
+            recorder.ingest(rr)
+        })
         .onReceive(phaseTimer) { now in
             guard running else { return }
             advance(now: now)
@@ -212,15 +215,6 @@ private struct BreathingContent: View {
             if let target = sessionLength.targetSeconds, sessionSeconds >= target {
                 stop()
             }
-        }
-        // rrSeq-keyed: equal consecutive packets both count (see RRPacketObserver.swift).
-        .onRRPackets(live) { rr in
-            ingest(rr)
-            recorder.ingest(rr)
-        }
-        // The `!=` guard is load-bearing: the publisher is rebuilt each body pass and replays its value.
-        .onReceive(model.$bpm.removeDuplicates()) { next in
-            if bpm != next { bpm = next }
         }
         .onChangeCompat(of: pace) { newPace in
             if running || recorder.isRunning { stop(abandon: true) }
@@ -245,7 +239,7 @@ private struct BreathingContent: View {
         }
         .onAppear {
             model.startRealtimeHR()
-            controllerBox.prepare(model: model, live: live)
+            controllerBox.prepare(model: model, live: model.live)
             if audioCues { tonePlayer.activate() }
             // Report this screen's sessions to the strap-cue engine (no sitting-break buzz mid-session)
             // and follow the strap's own pacer. Idempotent; the app model also attaches it (hand-off).
@@ -280,9 +274,9 @@ private struct BreathingContent: View {
                                      at: Date(timeIntervalSince1970: TimeInterval(last.startTs)))
         }
         readoutRow
-        coherenceCard
+        BreathCoherenceCard(feed: hrvFeed)
         BreathPreRmssdTrendCard()
-        if !live.bonded { hapticHint }
+        BreathHapticHint()
     }
 
     /// A session is under way: the quiet reading before, the pacer, or the quiet reading after.
@@ -305,11 +299,7 @@ private struct BreathingContent: View {
                       tone: sessionActive ? .accent : .neutral,
                       pulsing: sessionActive)
 
-            if live.bonded {
-                StatePill("Haptics on", tone: .positive, showsDot: true)
-            } else {
-                StatePill("Visual only", tone: .warning, showsDot: true)
-            }
+            BreathHapticsPill()
 
             Spacer()
 
@@ -523,15 +513,17 @@ private struct BreathingContent: View {
                     .frame(width: maxDiameter, height: maxDiameter)
 
                 VStack(spacing: 2) {
-                    if let bpm = currentBpm {
-                        CountUpText(value: Double(bpm),
-                                    format: { "\(Int($0.rounded()))" },
-                                    font: StrandFont.number(40),
-                                    color: StrandPalette.textPrimary)
-                    } else {
-                        Text("—")
-                            .font(StrandFont.number(40))
-                            .foregroundStyle(StrandPalette.textPrimary)
+                    BreathBpmReader { bpm in
+                        if let bpm {
+                            CountUpText(value: Double(bpm),
+                                        format: { "\(Int($0.rounded()))" },
+                                        font: StrandFont.number(40),
+                                        color: StrandPalette.textPrimary)
+                        } else {
+                            Text("—")
+                                .font(StrandFont.number(40))
+                                .foregroundStyle(StrandPalette.textPrimary)
+                        }
                     }
                     Text(String(localized: "BPM"))
                         .font(StrandFont.footnote)
@@ -562,11 +554,7 @@ private struct BreathingContent: View {
             }
             .disabled(recorder.phase == .postQuiet)
 
-            NoopButton("Test buzz", systemImage: "waveform.path", kind: .secondary) {
-                model.buzz(loops: 1)
-            }
-            .disabled(!live.bonded)
-            .help("Fire a single haptic pulse on the strap (requires a bonded connection)")
+            BreathTestBuzzButton { model.buzz(loops: 1) }
         }
     }
 
@@ -589,18 +577,8 @@ private struct BreathingContent: View {
 
     private var readoutTiles: some View {
         TelosTileGrid(maxColumns: 3) {
-            TelosMetricTile("Heart rate",
-                            value: currentBpm.map(Double.init),
-                            unit: "bpm",
-                            absentReason: live.worn ? Text("Waiting for the strap") : Text("Strap not worn"),
-                            ink: TelosColor.heart,
-                            icon: "heart", iconTint: TelosColor.heart)
-            TelosMetricTile("HRV (RMSSD)",
-                            value: rmssd,
-                            unit: "ms",
-                            absentReason: Text("Waiting for R-R"),
-                            ink: TelosColor.focus,
-                            icon: "waveform.path.ecg", iconTint: TelosColor.focus)
+            BreathHeartRateTile()
+            BreathRMSSDTile(feed: hrvFeed)
             TelosMetricTile("Pace",
                             value: selectedBpm > 0 ? selectedBpm : nil,
                             unit: "br/min",
@@ -623,82 +601,6 @@ private struct BreathingContent: View {
         }
         let parts = proto.stages.map { String(format: "%.1f", Double($0.durationMs) / 1000.0) }
         return parts.joined(separator: " · ") + "s"
-    }
-
-    // MARK: - Coherence estimate
-
-    private var coherenceCard: some View {
-        StrandCard(tint: StrandPalette.restColor) {
-            VStack(alignment: .leading, spacing: 10) {
-                HStack {
-                    Text("Coherence estimate").strandOverline()
-                    Spacer()
-                    StatePill("\(coherenceLabel)", tone: coherenceTone, showsDot: true)
-                }
-
-                // The coherence estimate as a filling liquid tube (the same horizontal vessel Today's Key
-                // Metrics use), Rest-tinted, filling to the RMSSD-derived fraction — replaces the flat
-                // gradient capsule. Live so it sloshes as the reading updates through a session.
-                // Nil RMSSD is "—" with its reason, never an empty tube that reads as a zero (§2.3).
-                if let fraction = coherenceFraction {
-                    LiquidTube(frac: fraction, tint: StrandPalette.restBright, height: 10)
-                        .accessibilityLabel("Coherence estimate")
-                        .accessibilityValue("\(Int(fraction * 100)) percent")
-                } else {
-                    AbsentValue(reason: "Waiting for R-R", arrangement: .inline)
-                }
-
-                Text("Estimate only: a higher RMSSD while paced usually means your parasympathetic \"rest\" branch is engaging. It is not a clinical reading; trends over a session matter more than any single number.")
-                    .font(StrandFont.footnote)
-                    .foregroundStyle(StrandPalette.textTertiary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-        }
-    }
-
-    private var coherenceFraction: CGFloat? {
-        guard let r = rmssd else { return nil }
-        return CGFloat(min(max(r / 120.0, 0), 1))
-    }
-
-    private var coherenceLabel: String {
-        guard let r = rmssd else { return String(localized: "No data") }
-        switch r {
-        case ..<20:  return String(localized: "Building")
-        case ..<45:  return String(localized: "Settling")
-        case ..<80:  return String(localized: "Coherent")
-        default:     return String(localized: "Deep calm")
-        }
-    }
-
-    private var coherenceTone: StrandTone {
-        guard let r = rmssd else { return .neutral }
-        switch r {
-        case ..<20:  return .warning
-        case ..<45:  return .neutral
-        default:     return .positive
-        }
-    }
-
-    // MARK: - Haptic hint
-
-    private var hapticHint: some View {
-        HStack(spacing: 10) {
-            Image(systemName: "applewatch.radiowaves.left.and.right")
-                .foregroundStyle(StrandPalette.statusWarning)
-            Text("Connect your strap for haptic guidance. You'll feel one pulse on the inhale, two on the exhale, so you can breathe with your eyes closed.")
-                .font(StrandFont.footnote)
-                .foregroundStyle(StrandPalette.textSecondary)
-                .fixedSize(horizontal: false, vertical: true)
-            Spacer(minLength: 0)
-        }
-        .padding(14)
-        .background(StrandPalette.statusWarning.opacity(0.08),
-                    in: RoundedRectangle(cornerRadius: NoopMetrics.cardRadius, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: NoopMetrics.cardRadius, style: .continuous)
-                .strokeBorder(StrandPalette.statusWarning.opacity(0.25), lineWidth: 1)
-        )
     }
 
     // MARK: - Session control (catalog stages + guided timer)
@@ -832,20 +734,36 @@ private struct BreathingContent: View {
         armCurrentStage(from: now, buzz: true)
     }
 
-    // MARK: - HRV (RMSSD)
+    // MARK: - Formatting
 
-    private func ingest(_ rr: [Int]) {
+    private func timeString(_ total: Int) -> String {
+        let m = total / 60
+        let s = total % 60
+        return String(format: "%02d:%02d", m, s)
+    }
+}
+
+// MARK: - Live leaves (each owns what it shows, so a strap packet re-renders only the leaf — the Today pattern)
+
+/// The rolling RMSSD over the most recent 30 R-R intervals. A live readout only (the tile + the coherence
+/// estimate); the session outcome comes from the recorder's gated quiet windows. Only ever written from the
+/// main thread (`BreathRRTap`).
+private final class BreathLiveHRV: ObservableObject {
+    @Published private(set) var rmssd: Double?
+    /// Rolling buffer of the most recent R-R intervals (ms) for RMSSD.
+    private var buffer: [Int] = []
+    private let window = 30
+
+    func ingest(_ rr: [Int]) {
         guard !rr.isEmpty else { return }
-        rrBuffer.append(contentsOf: rr)
-        if rrBuffer.count > rrWindow {
-            rrBuffer.removeFirst(rrBuffer.count - rrWindow)
+        buffer.append(contentsOf: rr)
+        if buffer.count > window {
+            buffer.removeFirst(buffer.count - window)
         }
-        // A live readout only (the tile + the coherence estimate); the session outcome comes from the
-        // recorder's gated quiet windows.
-        rmssd = computeRMSSD(rrBuffer)
+        rmssd = Self.computeRMSSD(buffer)
     }
 
-    private func computeRMSSD(_ intervals: [Int]) -> Double? {
+    private static func computeRMSSD(_ intervals: [Int]) -> Double? {
         guard intervals.count >= 2 else { return nil }
         var sumSq = 0.0
         for i in 1..<intervals.count {
@@ -855,13 +773,180 @@ private struct BreathingContent: View {
         let meanSq = sumSq / Double(intervals.count - 1)
         return meanSq.squareRoot()
     }
+}
 
-    // MARK: - Formatting
+/// Hands each live R-R packet to `ingest` from a view that draws nothing. It owns `LiveState`, so a packet
+/// re-renders this empty view rather than the whole screen.
+private struct BreathRRTap: View {
+    @EnvironmentObject private var live: LiveState
+    let ingest: ([Int]) -> Void
 
-    private func timeString(_ total: Int) -> String {
-        let m = total / 60
-        let s = total % 60
-        return String(format: "%02d:%02d", m, s)
+    var body: some View {
+        Color.clear
+            .accessibilityHidden(true)
+            .onRRPackets(live, perform: ingest)
+    }
+}
+
+/// The spike-filtered live BPM, subscribed here rather than in `BreathingContent`, so a heart-rate change
+/// re-renders only the view that shows it.
+private struct BreathBpmReader<Content: View>: View {
+    @Environment(\.appModelRef) private var modelRef
+    @State private var bpm: Int? = nil
+    private let content: (Int?) -> Content
+
+    init(@ViewBuilder content: @escaping (Int?) -> Content) {
+        self.content = content
+    }
+
+    private var model: AppModel { requireAppModel(modelRef) }
+
+    var body: some View {
+        // The first pass reads the model directly (observes nothing) until the subscription lands.
+        content(bpm ?? model.bpm)
+            // The `!=` guard is load-bearing: the publisher is rebuilt each body pass and replays its value.
+            .onReceive(model.$bpm.removeDuplicates()) { next in
+                if bpm != next { bpm = next }
+            }
+    }
+}
+
+/// "Haptics on" / "Visual only", following the strap's bond.
+private struct BreathHapticsPill: View {
+    @EnvironmentObject private var live: LiveState
+
+    var body: some View {
+        if live.bonded {
+            StatePill("Haptics on", tone: .positive, showsDot: true)
+        } else {
+            StatePill("Visual only", tone: .warning, showsDot: true)
+        }
+    }
+}
+
+/// "Test buzz", enabled only on a bonded strap.
+private struct BreathTestBuzzButton: View {
+    @EnvironmentObject private var live: LiveState
+    let action: () -> Void
+
+    var body: some View {
+        NoopButton("Test buzz", systemImage: "waveform.path", kind: .secondary, action: action)
+            .disabled(!live.bonded)
+            .help("Fire a single haptic pulse on the strap (requires a bonded connection)")
+    }
+}
+
+/// The heart-rate tile: the live BPM, or why there is none.
+private struct BreathHeartRateTile: View {
+    @EnvironmentObject private var live: LiveState
+
+    var body: some View {
+        BreathBpmReader { bpm in
+            TelosMetricTile("Heart rate",
+                            value: bpm.map(Double.init),
+                            unit: "bpm",
+                            absentReason: live.worn ? Text("Waiting for the strap") : Text("Strap not worn"),
+                            ink: TelosColor.heart,
+                            icon: "heart", iconTint: TelosColor.heart)
+        }
+    }
+}
+
+/// The live RMSSD tile.
+private struct BreathRMSSDTile: View {
+    @ObservedObject var feed: BreathLiveHRV
+
+    var body: some View {
+        TelosMetricTile("HRV (RMSSD)",
+                        value: feed.rmssd,
+                        unit: "ms",
+                        absentReason: Text("Waiting for R-R"),
+                        ink: TelosColor.focus,
+                        icon: "waveform.path.ecg", iconTint: TelosColor.focus)
+    }
+}
+
+/// The coherence estimate card, from the live RMSSD.
+private struct BreathCoherenceCard: View {
+    @ObservedObject var feed: BreathLiveHRV
+
+    var body: some View {
+        StrandCard(tint: StrandPalette.restColor) {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack {
+                    Text("Coherence estimate").strandOverline()
+                    Spacer()
+                    StatePill("\(coherenceLabel)", tone: coherenceTone, showsDot: true)
+                }
+
+                // The coherence estimate as a filling liquid tube (the same horizontal vessel Today's Key
+                // Metrics use), Rest-tinted, filling to the RMSSD-derived fraction — replaces the flat
+                // gradient capsule. Live so it sloshes as the reading updates through a session.
+                // Nil RMSSD is "—" with its reason, never an empty tube that reads as a zero (§2.3).
+                if let fraction = coherenceFraction {
+                    LiquidTube(frac: fraction, tint: StrandPalette.restBright, height: 10)
+                        .accessibilityLabel("Coherence estimate")
+                        .accessibilityValue("\(Int(fraction * 100)) percent")
+                } else {
+                    AbsentValue(reason: "Waiting for R-R", arrangement: .inline)
+                }
+
+                Text("Estimate only: a higher RMSSD while paced usually means your parasympathetic \"rest\" branch is engaging. It is not a clinical reading; trends over a session matter more than any single number.")
+                    .font(StrandFont.footnote)
+                    .foregroundStyle(StrandPalette.textTertiary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+
+    private var coherenceFraction: CGFloat? {
+        guard let r = feed.rmssd else { return nil }
+        return CGFloat(min(max(r / 120.0, 0), 1))
+    }
+
+    private var coherenceLabel: String {
+        guard let r = feed.rmssd else { return String(localized: "No data") }
+        switch r {
+        case ..<20:  return String(localized: "Building")
+        case ..<45:  return String(localized: "Settling")
+        case ..<80:  return String(localized: "Coherent")
+        default:     return String(localized: "Deep calm")
+        }
+    }
+
+    private var coherenceTone: StrandTone {
+        guard let r = feed.rmssd else { return .neutral }
+        switch r {
+        case ..<20:  return .warning
+        case ..<45:  return .neutral
+        default:     return .positive
+        }
+    }
+}
+
+/// The connect-your-strap hint, shown while there is no bond.
+private struct BreathHapticHint: View {
+    @EnvironmentObject private var live: LiveState
+
+    var body: some View {
+        if !live.bonded {
+            HStack(spacing: 10) {
+                Image(systemName: "applewatch.radiowaves.left.and.right")
+                    .foregroundStyle(StrandPalette.statusWarning)
+                Text("Connect your strap for haptic guidance. You'll feel one pulse on the inhale, two on the exhale, so you can breathe with your eyes closed.")
+                    .font(StrandFont.footnote)
+                    .foregroundStyle(StrandPalette.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 0)
+            }
+            .padding(14)
+            .background(StrandPalette.statusWarning.opacity(0.08),
+                        in: RoundedRectangle(cornerRadius: NoopMetrics.cardRadius, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: NoopMetrics.cardRadius, style: .continuous)
+                    .strokeBorder(StrandPalette.statusWarning.opacity(0.25), lineWidth: 1)
+            )
+        }
     }
 }
 
@@ -1010,7 +1095,7 @@ extension EnvironmentValues {
 /// "couldn't lock today" fallback). Self-contained — drives the shared `BiofeedbackController`.
 private struct ResonanceModeView: View {
     @ObservedObject var controller: BiofeedbackController
-    @ObservedObject var live: LiveState
+    @EnvironmentObject private var live: LiveState
     let lockedBpm: Double?
 
     private var sweeping: Bool {
@@ -1226,8 +1311,7 @@ private struct ResonanceModeView: View {
 /// encrypted channel isn't up. Self-contained — drives the shared `BiofeedbackController`.
 private struct CalmModeView: View {
     @ObservedObject var controller: BiofeedbackController
-    @ObservedObject var live: LiveState
-    /// The spike-filtered heart rate, handed down by the parent (no model observation here).
+    /// The spike-filtered heart rate, handed down by `BreathBpmReader` (no model observation here).
     let bpm: Int?
 
     private var running: Bool {

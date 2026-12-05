@@ -1022,6 +1022,9 @@ final class AICoachEngine: ObservableObject {
         // K2: persist once the turn is fully settled (success, mid-stream error, or empty-stream
         // removal) — not per streamed chunk, so a long reply doesn't hammer the store.
         defer { sending = false; persistMessages() }
+        // PERF: one turn of the run loop before the context is assembled, so the question and the thinking
+        // state are drawn first instead of appearing together with the reply's first words.
+        await Task.yield()
 
         // Build the data context once and prepend it to the FIRST user turn we send. We send the
         // full running history so follow-ups stay coherent; the context only needs to ride the
@@ -1485,7 +1488,13 @@ final class AICoachEngine: ObservableObject {
     }
 
     func buildFullContext(budget: Int, reserved: Int) async -> CoachContextFit {
-        let fit = CoachContextBudget.fit(await contextBlocks(), budget: budget, reserved: reserved)
+        let blocks = await contextBlocks()
+        // PERF: the fit recounts every block's characters at each trim step, which on a long context held
+        // the main actor. Pure over value types, so it runs off it; the wearer is waiting, hence
+        // `.userInitiated`.
+        let fit = await runUnescalated(priority: .userInitiated) {
+            CoachContextBudget.fit(blocks, budget: budget, reserved: reserved)
+        }
         lastContextTokens = CoachTokens.estimate(fit.text)
         if !fit.isComplete {
             CoachLog.ai("context trimmed to \(budget) (reserved \(reserved)): shortened "
@@ -1501,6 +1510,12 @@ final class AICoachEngine: ObservableObject {
     /// new, and they are the chat's: a question can be about anything, so the dated figures outrank the
     /// prose, and the prose the wearer typed himself (routines, memory) outranks the app's own extras.
     func contextBlocks() async -> [CoachContextBlock] {
+        // PERF: these three reads do not depend on one another or on anything built below, so they start
+        // together instead of one after the other. Each is still appended in its own place.
+        async let scoresRead = self.threeScoresBlock()
+        let repo = self.repo
+        async let rowsRead = repo.workoutRows(days: 30)
+        async let stressRead = self.stressIndexLine()
         var out: [CoachContextBlock] = []
         // WHICH DAY EACH FIGURE BELONGS TO, FIRST — before any number. Everything below is dated, and
         // nothing used to say what those dates meant, so a question about tomorrow was answered with
@@ -1513,7 +1528,7 @@ final class AICoachEngine: ObservableObject {
         // strain and sleep score follow as a secondary reference, clearly labelled with their own names and
         // scales, so the model never quotes a WHOOP strain of 14 as an effort out of 100.
         out.append(CoachContextBlock(name: "the three daily scores", value: 90,
-                                     full: await threeScoresBlock()))
+                                     full: await scoresRead))
         // The whole level formula. High value in the chat, which is asked how the level works; the FIRST
         // thing the State tile drops, because its own prompt carries the gaps it needs.
         out.append(CoachContextBlock(name: "the level and its formula", value: 45,
@@ -1524,14 +1539,16 @@ final class AICoachEngine: ObservableObject {
         // numbers. The data is contiguous and the constraints follow it.
         out.append(CoachContextBlock(name: "the recent-days table", value: 85,
                                      full: buildContext(), short: shortHistoryBlock()))
+        // Both forms from ONE read of the rows.
+        let workouts = await rowsRead
         out.append(CoachContextBlock(name: "recent workouts", value: 70,
-                                     full: await recentWorkoutsBlock(),
-                                     short: await recentWorkoutsBlock(limit: 4)))
+                                     full: workoutsBlock(workouts, limit: 10),
+                                     short: workoutsBlock(workouts, limit: 4)))
         // Derived stress: a single Baevsky Stress Index summary line over today's R-R, computed the same
         // way StressView does. Gated here under `dataConsent` (the caller only reaches this with consent
         // on), so it rides the SAME consent + text-only channel as the HRV/RHR summary, a derived number,
         // never raw R-R egress. Omitted when there aren't enough clean beats yet.
-        if let line = await stressIndexLine() {
+        if let line = await stressRead {
             out.append(CoachContextBlock(name: "today's stress index", value: 65, full: line))
         }
         // THE WEEK PLAN (HEALTH_V2 S3): the week's type, today's guidance line and the progress so far, plus
@@ -1679,7 +1696,9 @@ final class AICoachEngine: ObservableObject {
         let from = Int(cal.startOfDay(for: now).timeIntervalSince1970)
         let to = Int(now.timeIntervalSince1970)
         let rr = await repo.rrIntervals(from: from, to: to, limit: 200_000)
-        return StressIndex.medianWindowStressIndex(rr: rr)
+        // PERF: a day of R-R windowed and binned, off the main actor like `StressView`'s read of the same
+        // figure. `.userInitiated`: the chat and the State tile are waiting on it.
+        return await runUnescalated(priority: .userInitiated) { StressIndex.medianWindowStressIndex(rr: rr) }
     }
 
     /// Pure formatter for the derived stress line, kept separate so it is unit-testable without a store.
@@ -1937,7 +1956,11 @@ final class AICoachEngine: ObservableObject {
     /// past six — at which point the block silently became "the last four days" while still being
     /// introduced to the model as the last thirty.
     func recentWorkoutsBlock(limit: Int = 10) async -> String {
-        let rows = await repo.workoutRows(days: 30) // newest first
+        workoutsBlock(await repo.workoutRows(days: 30), limit: limit) // newest first
+    }
+
+    /// `recentWorkoutsBlock`'s text from rows already read, so the chat's full and short forms share one read.
+    func workoutsBlock(_ rows: [WorkoutRow], limit: Int) -> String {
         guard !rows.isEmpty else { return "Recent workouts: none recorded in the last 30 days." }
         let bodySystem = UnitSystem(
             rawValue: UserDefaults.standard.string(forKey: UnitPrefs.systemKey) ?? "") ?? .metric
