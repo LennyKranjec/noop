@@ -64,8 +64,14 @@ struct TrainingLoadCard: View {
 
     /// Model straight from the training-load engine — NOT the paired `evaluateWithTrainingLoad`, which
     /// would also run the full Readiness synthesis this card never uses. `DailyMetric.strain` is the load.
+    ///
+    /// ENDS ON THE LAST COMPLETE DAY. Today's Effort is still accumulating (or a stale 0 before its first
+    /// rescore), and the engine reads every row as a finished day: one false 0 cut ATL by ~13 % and moved
+    /// Form by several points every morning. The headline and footer are therefore as of yesterday.
     private var result: TrainingLoadEngine.Result {
-        let loads = days.map { TrainingLoadEngine.DailyLoad(day: $0.day, load: $0.strain) }
+        let todayKey = Repository.logicalDayKey(Date())
+        let loads = days.filter { $0.day < todayKey }
+            .map { TrainingLoadEngine.DailyLoad(day: $0.day, load: $0.strain) }
         return TrainingLoadEngine.evaluate(days: loads)
     }
 
@@ -92,6 +98,10 @@ struct TrainingLoadCard: View {
                     VStack(alignment: .leading, spacing: NoopMetrics.space2) {
                         legend
                         chart(tl)
+                            // Tap: the headline Form (fitness minus fatigue) per day, every point, scrubbable.
+                            .chartDetail(title: Text(verbatim: String(localized: "Training Load") + " · " + String(localized: "Form")),
+                                         decimals: 1, target: 0, tint: StrandPalette.gold,
+                                         series: tl.points.compactMap { ChartSeriesPoint(dayKey: $0.day, value: $0.balance) })
                     }
                 },
                 footer: {

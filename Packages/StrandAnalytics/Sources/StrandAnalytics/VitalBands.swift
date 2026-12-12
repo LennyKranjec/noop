@@ -105,7 +105,11 @@ public enum VitalBands {
     /// simply skip days the strap wasn't worn; without padding, a user returning after two months
     /// would be banded against an ancient still-"trusted" baseline. Malformed day keys are dropped.
     /// Pure: fixed UTC math over the day keys only (no device clock).
-    public static func calendarSeries(_ rows: [(day: String, value: Double?)]) -> [Double?] {
+    ///
+    /// `padThroughDayBefore`: the day being banded. The gap between the last row and it is padded
+    /// too — that gap IS the break the staleness logic must see; ending at the last row hid it.
+    public static func calendarSeries(_ rows: [(day: String, value: Double?)],
+                                      padThroughDayBefore endDay: String? = nil) -> [Double?] {
         let f = DateFormatter()
         f.dateFormat = "yyyy-MM-dd"
         f.locale = Locale(identifier: "en_US_POSIX")
@@ -113,7 +117,12 @@ public enum VitalBands {
         var cal = Calendar(identifier: .gregorian)
         cal.timeZone = TimeZone(secondsFromGMT: 0)!
         let dates = rows.compactMap { f.date(from: $0.day) }
-        guard let first = dates.min(), let last = dates.max() else { return [] }
+        guard let first = dates.min(), let lastRow = dates.max() else { return [] }
+        var last = lastRow
+        if let endDay, let end = f.date(from: endDay),
+           let dayBefore = cal.date(byAdding: .day, value: -1, to: end), dayBefore > last {
+            last = dayBefore
+        }
         // Last write wins for a duplicated day key, matching the dictionary the Kotlin port builds.
         var byDay: [String: Double?] = [:]
         for r in rows where f.date(from: r.day) != nil { byDay[r.day] = r.value }

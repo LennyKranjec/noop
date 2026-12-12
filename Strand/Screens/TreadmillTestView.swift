@@ -1,4 +1,5 @@
 import SwiftUI
+import Charts
 import Combine
 import StrandAnalytics
 import StrandDesign
@@ -54,6 +55,8 @@ struct TreadmillTestView: View {
     /// Set when the walker was sent to the cool-down early.
     @State private var alert: String?
     @State private var reminderBlocked = false
+    /// Every kept test, oldest first; read on open and after a test, not on every tick.
+    @State private var history: [TreadmillTest.Log] = []
 
     private let ticker = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
 
@@ -90,6 +93,7 @@ struct TreadmillTestView: View {
             .padding(.horizontal, TelosSpace.pageGutter)
             .padding(.vertical, TelosSpace.l)
         }
+        .tabBarClearance()   // ends above the floating tab bar
         .background(TelosColor.groundGradient.ignoresSafeArea())
         .navigationTitle(Text(verbatim: "VO₂max-Test"))
         .onReceive(ticker) { tick($0) }
@@ -100,6 +104,7 @@ struct TreadmillTestView: View {
             ScreenIdle.keepAwake(false)
         }
         .task {
+            history = TreadmillTestHistory.all()
             await loadRestingHr()
             await TreadmillTestReminder.refresh()
         }
@@ -151,6 +156,9 @@ struct TreadmillTestView: View {
     private var intro: some View {
         VStack(alignment: .leading, spacing: TelosSpace.cardGap) {
             startCard
+            if history.count >= 2 {
+                progressCard
+            }
             planCard
             rulesCard
             treadmillCard
@@ -509,6 +517,9 @@ struct TreadmillTestView: View {
             if !hearts.isEmpty {
                 heartsCard
             }
+            if history.count >= 2 {
+                progressCard
+            }
             Button { phase = .idle } label: { Text(verbatim: "Zurück") }
         }
     }
@@ -623,6 +634,175 @@ struct TreadmillTestView: View {
         return "Praktisch gleich wie am \(day)."
     }
 
+    // MARK: Over all tests
+
+    private var progressCard: some View {
+        let course = TreadmillTest.vo2Course(history)
+        let series = TreadmillTest.stageSeries(history).filter { $0.points.count >= 2 }
+        let progress = TreadmillTest.progress(history)
+        return StrandCard {
+            VStack(alignment: .leading, spacing: TelosSpace.m) {
+                Text(verbatim: "Verlauf")
+                    .font(TelosType.headline)
+                    .foregroundStyle(TelosColor.textPrimary)
+                Text(verbatim: progressSummary(progress))
+                    .font(TelosType.footnote)
+                    .foregroundStyle(TelosColor.textSecondary)
+                if course.count >= 2 {
+                    vo2Chart(course)
+                }
+                if !series.isEmpty {
+                    VStack(alignment: .leading, spacing: TelosSpace.s) {
+                        Text(verbatim: "Puls pro Stufe über die Tests")
+                            .font(TelosType.subhead)
+                            .foregroundStyle(TelosColor.textPrimary)
+                        Text(verbatim: "Nur bei gleichem Tempo und gleicher Steigung. Weniger Puls für dieselbe Arbeit heißt fitter.")
+                            .font(TelosType.caption)
+                            .foregroundStyle(TelosColor.textTertiary)
+                        ForEach(series.indices, id: \.self) { i in
+                            stageTrendRow(series[i])
+                        }
+                    }
+                }
+            }
+            .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private struct Whisker {
+        let at: Date
+        let low: Double
+        let high: Double
+    }
+
+    private func whiskers(_ course: [TreadmillTest.VO2Point]) -> [Whisker] {
+        var out: [Whisker] = []
+        for p in course {
+            if let s = p.spread { out.append(Whisker(at: p.at, low: p.vo2max - s, high: p.vo2max + s)) }
+        }
+        return out
+    }
+
+    /// VO₂max per test, the stage spread as whiskers. A tap opens the scrubbable detail with date and value.
+    private func vo2Chart(_ course: [TreadmillTest.VO2Point]) -> some View {
+        let bars = whiskers(course)
+        let values: [Double] = course.map { $0.vo2max } + bars.map { $0.low } + bars.map { $0.high }
+        let domain = paddedDomain(values, minPad: 1)
+        return VStack(alignment: .leading, spacing: TelosSpace.xs) {
+            Text(verbatim: "VO₂max je Test, Strich = Streuung der Stufen")
+                .font(TelosType.caption)
+                .foregroundStyle(TelosColor.textTertiary)
+            Chart {
+                ForEach(bars.indices, id: \.self) { i in
+                    RuleMark(x: .value("Datum", bars[i].at),
+                             yStart: .value("Von", bars[i].low),
+                             yEnd: .value("Bis", bars[i].high))
+                        .foregroundStyle(TelosColor.mint.opacity(0.35))
+                        .lineStyle(StrokeStyle(lineWidth: 3, lineCap: .round))
+                }
+                ForEach(course.indices, id: \.self) { i in
+                    LineMark(x: .value("Datum", course[i].at), y: .value("VO₂max", course[i].vo2max))
+                        .foregroundStyle(TelosColor.mint)
+                        .lineStyle(StrokeStyle(lineWidth: TelosStroke.data, lineCap: .round, lineJoin: .round))
+                }
+                ForEach(course.indices, id: \.self) { i in
+                    PointMark(x: .value("Datum", course[i].at), y: .value("VO₂max", course[i].vo2max))
+                        .symbolSize(24)
+                        .foregroundStyle(TelosColor.mint)
+                }
+            }
+            .chartYScale(domain: domain)
+            .chartXAxis {
+                AxisMarks(values: .automatic(desiredCount: 3)) { _ in
+                    AxisGridLine(stroke: StrokeStyle(lineWidth: TelosStroke.hair, dash: [1, 3]))
+                        .foregroundStyle(TelosColor.lineStrong)
+                    AxisValueLabel()
+                        .foregroundStyle(TelosColor.textTertiary)
+                        .font(TelosType.scaleNumber)
+                }
+            }
+            .chartYAxis {
+                AxisMarks(position: .trailing, values: .automatic(desiredCount: 3)) { _ in
+                    AxisGridLine(stroke: StrokeStyle(lineWidth: TelosStroke.hair, dash: [1, 3]))
+                        .foregroundStyle(TelosColor.lineStrong)
+                    AxisValueLabel()
+                        .foregroundStyle(TelosColor.textTertiary)
+                        .font(TelosType.scaleNumber)
+                }
+            }
+            .frame(height: 150)
+            .chartDetail(title: Text(verbatim: "VO₂max"), decimals: 1, tint: TelosColor.mint,
+                         series: course.map { ChartSeriesPoint(date: $0.at, value: $0.vo2max) })
+        }
+    }
+
+    /// One workload: "Stufe 4: 142 → 136 bpm über 8 Tests", tinted by direction, with a tappable sparkline.
+    private func stageTrendRow(_ s: TreadmillTest.StageSeries) -> some View {
+        let tint = deltaColor(s.change)
+        let points = s.points
+        let domain = paddedDomain(points.map { $0.heartRate }, minPad: 2)
+        return HStack(alignment: .center, spacing: TelosSpace.s) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(verbatim: "Stufe \(s.stage) · " + inclineText(s.gradePercent) + " · " + speedText(s.speedKmh))
+                    .font(TelosType.caption)
+                    .foregroundStyle(TelosColor.textTertiary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+                Text(verbatim: stageTrendText(s))
+                    .font(TelosType.subhead.monospacedDigit())
+                    .foregroundStyle(tint)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+            }
+            Spacer(minLength: TelosSpace.s)
+            Chart {
+                ForEach(points.indices, id: \.self) { i in
+                    LineMark(x: .value("Datum", points[i].at), y: .value("Puls", points[i].heartRate))
+                        .foregroundStyle(tint)
+                        .lineStyle(StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round))
+                }
+            }
+            .chartYScale(domain: domain)
+            .chartXAxis(.hidden)
+            .chartYAxis(.hidden)
+            .frame(width: 96, height: 32)
+            .chartDetail(title: Text(verbatim: "Puls Stufe \(s.stage)"), unit: "bpm", tint: tint,
+                         series: points.map { ChartSeriesPoint(date: $0.at, value: $0.heartRate) })
+        }
+    }
+
+    private func stageTrendText(_ s: TreadmillTest.StageSeries) -> String {
+        guard let a = s.first, let b = s.last else { return TelosType.absent }
+        return "\(Int(a.rounded())) → \(Int(b.rounded())) bpm über \(s.points.count) Tests"
+    }
+
+    private func paddedDomain(_ values: [Double], minPad: Double) -> ClosedRange<Double> {
+        let lo = values.min() ?? 0
+        let hi = values.max() ?? 1
+        let pad = max((hi - lo) * 0.15, minPad)
+        return (lo - pad)...(hi + pad)
+    }
+
+    /// One line: change since the first test and over the last few, VO₂max and mean heart rate per stage.
+    private func progressSummary(_ p: TreadmillTest.Progress) -> String {
+        var parts: [String] = []
+        let sinceFirst = changeText(vo2: p.vo2SinceFirst, heart: p.heartSinceFirst)
+        if !sinceFirst.isEmpty { parts.append("Seit dem ersten Test: " + sinceFirst) }
+        let recent = changeText(vo2: p.vo2Recent, heart: p.heartRecent)
+        if !recent.isEmpty { parts.append("Letzte \(TreadmillTest.recentTests) Tests: " + recent) }
+        guard !parts.isEmpty else {
+            return "\(p.tests) Tests gespeichert. Noch kein Vergleich bei gleicher Belastung."
+        }
+        return parts.joined(separator: " · ")
+    }
+
+    private func changeText(vo2: Double?, heart: Double?) -> String {
+        var bits: [String] = []
+        if let vo2 { bits.append("VO₂max " + String(format: "%+.1f", vo2)) }
+        if let heart { bits.append("Puls " + String(format: "%+.0f", heart) + " bpm je Stufe") }
+        return bits.joined(separator: ", ")
+    }
+
     // MARK: Running it
 
     private func loadRestingHr() async {
@@ -726,6 +906,7 @@ struct TreadmillTestView: View {
             TreadmillTestHistory.append(TreadmillTest.Log(at: testStart, vo2max: result?.vo2max,
                                                           spread: result?.spread, stages: hearts))
         }
+        history = TreadmillTestHistory.all()
         phase = .done
         ScreenIdle.keepAwake(false)
         saveWorkout(end: now)

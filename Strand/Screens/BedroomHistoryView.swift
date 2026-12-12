@@ -159,6 +159,7 @@ struct BedroomHistoryView: View {
                 }
                 .padding(16)
             }
+            .tabBarClearance()   // ends above the floating tab bar
             .background(TelosColor.canvas)
             .navigationTitle("Bedroom")
             #if os(iOS)
@@ -328,6 +329,9 @@ struct BedroomHistoryView: View {
                 }
                 .chartYScale(domain: lo...hi)
                 .frame(height: 160)
+                // Tap: every reading in the span (unthinned), scrubbable to the day and minute.
+                .chartDetail(title: Text(title), unit: unit, decimals: 1, tint: tint, scale: .timestamps,
+                             series: values.map { ChartSeriesPoint(date: $0.0, value: $0.1) })
             }
         }
     }

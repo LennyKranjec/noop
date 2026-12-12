@@ -473,8 +473,6 @@ struct RootTabView: View {
         // itself, so it reaches every tab root and none of the sheets below — they are attached further out
         // and do not inherit it.
         .environment(\.noopBackgroundCovered, backgroundCovered || momentShowing)
-        // The Coach's physical clearance (see above): its input row ends where the bar begins.
-        .padding(.bottom, selectedTab == 3 && !keyboardVisible ? Self.tabBarClearance : 0)
         // THE LEVEL STRIP, over every tab. An overlay rather than a toolbar: the radar hangs a third of
         // its own height past the bar's bottom edge, and a toolbar clips its content.
         //
@@ -999,14 +997,18 @@ struct RootTabView: View {
         // THE SYSTEM BAR IS HIDDEN for the whole stack (root and every pushed screen); the floating
         // `TelosTabBar` replaces it.
         .toolbar(.hidden, for: .tabBar)
+        // The Coach's physical clearance: its input row ends where the floating bar begins. ON THE COACH'S OWN
+        // STACK, not on the TabView: padding the TabView whenever the Coach was selected resized every loaded
+        // tab on each switch to and from it, and they all laid out again (owner, 2026-12: "tab switching lags").
+        .padding(.bottom, tag == 3 && !keyboardVisible ? Self.tabBarClearance : 0)
         // THE FLOATING BAR'S ROOM, on the stack so every pushed screen gets it too: scroll content ends above
         // the bar (and still scrolls beneath it), bottom-pinned rows (the coach's input) sit above it. Drops
         // to zero while the keyboard is up, when the bar steps aside.
-        // The bar's room for scroll content (it ends above the bar and scrolls beneath it). None on the Coach,
-        // which gets physical padding instead (`shellCore`), and none while the keyboard is up.
-        .safeAreaInset(edge: .bottom, spacing: 0) {
-            Color.clear.frame(height: keyboardVisible || tag == 3 ? 0 : Self.tabBarClearance)
-        }
+        // The bar's room for scroll content: every scroll view in the stack (root and pushed) reads it and ends
+        // above the bar while still scrolling beneath it (`tabBarClearance()`). A bottom safe-area inset here never
+        // reached them. None on the Coach, which gets physical padding instead (`shellCore`), and none while the
+        // keyboard is up.
+        .environment(\.telosTabBarClearance, keyboardVisible || tag == 3 ? 0 : Self.tabBarClearance)
         // Drive this tab's root scroll-to-top on an at-root re-tap (#198 follow-up); read by ScreenScaffold
         // / LiquidTodayView inside. Only THIS tab's token changes on its reselect, so the others don't scroll.
         .environment(\.scrollToTopSignal, scrollSignal)
@@ -1130,9 +1132,7 @@ struct RootTabView: View {
         }
         // The system bar hidden for the whole stack, and the floating bar's room — as in `tab(...)`.
         .toolbar(.hidden, for: .tabBar)
-        .safeAreaInset(edge: .bottom, spacing: 0) {
-            Color.clear.frame(height: keyboardVisible ? 0 : Self.tabBarClearance)
-        }
+        .environment(\.telosTabBarClearance, keyboardVisible ? 0 : Self.tabBarClearance)
         // Scroll the More index to the top on an at-root re-tap (#198 follow-up); read by its ScreenScaffold.
         .environment(\.scrollToTopSignal, scrollSignal)
         .tabItem { Label("More", systemImage: "ellipsis") }

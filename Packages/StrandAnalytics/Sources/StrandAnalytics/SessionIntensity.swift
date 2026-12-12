@@ -309,14 +309,20 @@ public enum SessionIntensity {
             }
             // No usable strap HR for this interval: fall back to imported zones of the constituent rows.
             var zoneMod = 0.0, zoneVig = 0.0, zoneZ45 = 0.0, usedZones = false
+            var zoneRowMin = 0.0
             for w in sessions where w.start < iv.end && w.end > iv.start {
                 guard let p = w.zonePercents,
                       let z = minutesFromZones(p, durationMin: w.durationMin) else { continue }
                 zoneMod += z.moderate; zoneVig += z.vigorous; usedZones = true
                 zoneZ45 += zone45FromZones(p, durationMin: w.durationMin) ?? 0
+                zoneRowMin += w.durationMin
             }
             if usedZones {
-                mod += zoneMod; vig += zoneVig; z45 += zoneZ45; approximate = true
+                // Overlapping rows (a duplicate import, a bout inside a logged workout) each bring their
+                // full duration; scale back to the union so no minute is counted twice.
+                let ivMin = Double(iv.end - iv.start) / 60.0
+                let share = zoneRowMin > ivMin ? ivMin / zoneRowMin : 1.0
+                mod += zoneMod * share; vig += zoneVig * share; z45 += zoneZ45 * share; approximate = true
             } else {
                 unmeasured += 1
             }

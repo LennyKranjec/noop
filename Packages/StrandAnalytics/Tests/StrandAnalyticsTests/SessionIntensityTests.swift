@@ -120,6 +120,16 @@ final class SessionIntensityTests: XCTestCase {
         XCTAssertEqual(day.unmeasuredCount, 0)
     }
 
+    func testDuplicateImportedZoneRowsAreNotCountedTwice() {
+        // The same 60-min run imported twice: one union, so the minutes of ONE run.
+        let w = SessionIntensity.Window(start: 0, end: 3600, sport: "Running", zonePercents: [10, 20, 30, 20, 10])
+        let day = SessionIntensity.day(sessions: [w, w], hr: [], restingHR: rhr, hrMax: hrMax)
+        XCTAssertEqual(day.sessionCount, 1)
+        XCTAssertEqual(day.moderateMin, 30, accuracy: 1e-9)
+        XCTAssertEqual(day.vigorousMin, 18, accuracy: 1e-9)
+        XCTAssertEqual(day.zone45Min, 18, accuracy: 1e-9)
+    }
+
     // MARK: Abstention
 
     func testNoZoneInputsAbstains() {

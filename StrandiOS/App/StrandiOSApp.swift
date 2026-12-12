@@ -84,6 +84,11 @@ struct StrandiOSApp: App {
         RescoreBackgroundScheduler.register { [weak model] in
             await model?.runDeferredRescoreIfOwed()
         }
+        // K5: the morning coach brief's BGTask handler, registered before launch finishes and permitted in
+        // project.yml. Without it the scheduled brief only ever ran when the Coach screen was opened.
+        CoachBriefScheduler.register { [weak model] in
+            await model?.coach.generateBrief()
+        }
         let bridge = HealthKitBridge(
             repo: model.repo,
             appleDeviceId: model.appleDeviceId,
@@ -366,6 +371,9 @@ struct StrandiOSApp: App {
                 // timer or an incidental reconnect. Floored at 90s and never clock/empty-streak-suppressed
                 // (BackfillPolicy.shouldRun's .foreground case), so this is a safe no-op on rapid re-opens.
                 model.ble.requestSync(.foreground)
+                // K5: a morning brief whose slot passed while the app was closed generates now, not only
+                // when the Coach screen next opens. No-op when the brief is off or already ran today.
+                CoachBriefScheduler.activateIfEnabled { [weak coach = model.coach] in await coach?.generateBrief() }
                 // #1538: settle a re-score an earlier background attempt could not finish, rather than
                 // waiting on the 15-minute idle tick now that there is a foreground with no suspension
                 // deadline. A no-op unless one is genuinely outstanding.

@@ -629,7 +629,8 @@ struct TrendsView: View {
             title: "Charge",
             // The range bar above already prints the authoritative reading-count caption;
             // the hero only names its window so the count isn't doubled in one card height.
-            subtitle: rangeSubtitle,
+            // The window the points are FROM: a sparse range widens, and the card must not keep the narrower name.
+            subtitle: recovery.effective.days.map { String(localized: "Trailing \($0) days") } ?? String(localized: "All history"),
             trailing: avg.map { "\(Int($0.rounded()))" },
             height: NoopMetrics.chartHeight,
             chart: {
@@ -688,6 +689,7 @@ struct TrendsView: View {
                     accessibilityTitle: String(localized: "Heart rate variability"),
                     metricKey: "hrv",
                     points: hrvPts,
+                    subtitle: hrv.widened ? hrv.caption : nil,
                     gradient: gradient(StrandPalette.metricPurple),
                     tip: StrandPalette.metricPurple,
                     tint: nil,
@@ -700,6 +702,7 @@ struct TrendsView: View {
                     accessibilityTitle: String(localized: "Resting heart rate"),
                     metricKey: "rhr",
                     points: rhrPts,
+                    subtitle: rhr.widened ? rhr.caption : nil,
                     gradient: gradient(StrandPalette.metricRose),
                     tip: StrandPalette.metricRose,
                     tint: nil,
@@ -714,6 +717,7 @@ struct TrendsView: View {
                     accessibilityTitle: String(localized: "Effort"),
                     metricKey: "strain",
                     points: strainPts,
+                    subtitle: strain.widened ? strain.caption : nil,
                     // WHOOP: Effort/Strain is always BLUE — a deep→bright blue line, not the amber ramp.
                     gradient: gradient(StrandPalette.effortColor),
                     tip: StrandPalette.effortColor,
@@ -798,6 +802,11 @@ struct TrendsView: View {
                 } else {
                     ScrollView(.horizontal, showsIndicators: false) {
                         YearHeatStrip(days: recoveryDays).padding(.vertical, NoopMetrics.space1 / 2)
+                            // Tap: the same days as a scrubbable Charge line.
+                            .chartDetail(title: "Charge", tint: StrandPalette.chargeBright,
+                                         series: recent.compactMap { d in
+                                             d.recovery.flatMap { ChartSeriesPoint(dayKey: d.day, value: $0) }
+                                         })
                     }
                     Divider().overlay(StrandPalette.hairline)
                     legend
@@ -915,24 +924,42 @@ struct BiometricsVitalsStrip: View {
                             absentReason: Text("No night recorded"), carriedFrom: rhr.carriedFrom,
                             sparkline: rhr.spark, ink: TelosColor.heartInk, sparkColor: TelosColor.heart,
                             icon: "heart", iconTint: TelosColor.heart)
+                .chartDetail(title: "Resting HR", unit: "bpm", tint: TelosColor.heart,
+                             series: Self.history(days) { $0.restingHr.map(Double.init) })
             TelosMetricTile("HRV", value: hrv.value, unit: "ms",
                             absentReason: Text("No night recorded"), carriedFrom: hrv.carriedFrom,
                             sparkline: hrv.spark, ink: TelosColor.focusInk, sparkColor: TelosColor.focus,
                             icon: "waveform.path.ecg", iconTint: TelosColor.focus)
-            TelosMetricTile("Resp", value: resp.value, unit: "br/min", format: TelosFormat.decimal(1),
+                .chartDetail(title: "HRV", unit: "ms", tint: TelosColor.focus,
+                             series: Self.history(days) { $0.avgHrv })
+            TelosMetricTile("Resp",value: resp.value, unit: "br/min", format: TelosFormat.decimal(1),
                             absentReason: Text("No night recorded"), carriedFrom: resp.carriedFrom,
                             sparkline: resp.spark, ink: TelosColor.lungsInk, sparkColor: TelosColor.lungs,
                             icon: "lungs", iconTint: TelosColor.lungs)
-            TelosMetricTile("SpO₂", value: spo2.value, unit: "%",
+                .chartDetail(title: "Resp", unit: "br/min", decimals: 1, tint: TelosColor.lungs,
+                             series: Self.history(days) { $0.respRateBpm })
+            TelosMetricTile("SpO₂",value: spo2.value, unit: "%",
                             absentReason: Text("No night recorded"), carriedFrom: spo2.carriedFrom,
                             sparkline: spo2.spark, ink: TelosColor.lungsInk, sparkColor: TelosColor.teal,
                             icon: "drop", iconTint: TelosColor.teal)
-            TelosMetricTile("Skin temp", value: skin.value, unit: "°C",
+                .chartDetail(title: "SpO₂", unit: "%", tint: TelosColor.teal,
+                             series: Self.history(days) { $0.spo2Pct })
+            TelosMetricTile("Skin temp",value: skin.value, unit: "°C",
                             format: { TelosFormat.signedDelta($0, digits: 1) },
                             absentReason: Text("No night recorded"), carriedFrom: skin.carriedFrom,
                             sparkline: skin.spark, ink: TelosColor.textPrimary, sparkColor: TelosColor.amber,
                             icon: "thermometer.medium", iconTint: TelosColor.amber)
+                .chartDetail(title: "Skin temp", format: { "\(TelosFormat.signedDelta($0, digits: 1)) °C" },
+                             tint: TelosColor.amber,
+                             series: Self.history(days) { m in
+                                 m.skinTempDevC.flatMap { VitalBands.isAbsoluteSkinTemp($0) ? nil : $0 }
+                             })
         }
+    }
+
+    /// One column's whole stored history, for the tap-through detail chart. Built only when it opens.
+    static func history(_ days: [DailyMetric], _ value: (DailyMetric) -> Double?) -> [ChartSeriesPoint] {
+        days.compactMap { d in value(d).flatMap { ChartSeriesPoint(dayKey: d.day, value: $0) } }
     }
 
     static func date(_ ymd: String) -> Date? {

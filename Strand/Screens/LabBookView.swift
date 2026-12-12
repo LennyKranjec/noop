@@ -660,6 +660,13 @@ private struct MarkerDetailView: View {
                                   gradient: Gradient(colors: [StrandPalette.metricCyan.opacity(0.5), StrandPalette.metricCyan]),
                                   valueFormat: { "\(LabBookFormat.value($0, key: markerKey)) \(unit)" })
                             .frame(height: 64)
+                            // Tap: each reading at its day, scrubbable.
+                            .chartDetail(title: Text(verbatim: displayName),
+                                         format: { "\(LabBookFormat.value($0, key: markerKey)) \(unit)" },
+                                         tint: StrandPalette.metricCyan,
+                                         series: numericReadings.compactMap { r in
+                                             r.value.flatMap { ChartSeriesPoint(dayKey: r.day, value: $0) }
+                                         })
                     }
                     Text(trendSentence)
                         .font(StrandFont.subhead)

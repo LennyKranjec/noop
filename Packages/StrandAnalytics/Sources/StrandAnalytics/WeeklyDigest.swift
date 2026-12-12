@@ -9,7 +9,7 @@ import Foundation
 //   • week-over-week PeriodComparison (this week vs the immediately preceding
 //     Mon–Sun week), reusing ComparisonEngine.compare,
 //   • a "vs baseline" delta: this-week mean against a trailing baseline mean
-//     (the prior `baselineWeeks` complete weeks before this one),
+//     (the `baselineWeeks` complete weeks before last week),
 //   • a sleep-consistency read (SD of the night's values across the week — lower
 //     is steadier),
 //   • a strain-vs-recovery balance read (is Effort outrunning Charge this week?),
@@ -92,9 +92,9 @@ public struct WeeklyMetricSummary: Equatable, Sendable {
     /// This week vs the immediately preceding Mon–Sun week.
     public let weekOverWeek: PeriodComparison
     /// Mean over the trailing baseline window (the `baselineWeeks` complete weeks
-    /// before this one), or nil when there were no baseline readings.
+    /// before LAST week), or nil when there were no baseline readings.
     public let baselineMean: Double?
-    /// thisWeek.mean − baselineMean, or nil when baselineMean is nil.
+    /// thisWeek.mean − baselineMean, or nil when baselineMean is nil or this week has no readings.
     public let vsBaseline: Double?
 
     public init(metric: WeeklyMetric, thisWeek: SeriesStat,
@@ -260,7 +260,8 @@ public enum WeeklyDigestEngine {
             let wow = ComparisonEngine.compare(current: thisVals, previous: lastVals)
             let baseMean: Double? = baseVals.isEmpty ? nil
                 : baseVals.reduce(0, +) / Double(baseVals.count)
-            let vsBase: Double? = baseMean.map { thisStat.mean - $0 }
+            // An empty week's `mean` is a placeholder 0, not a reading: no delta then.
+            let vsBase: Double? = thisStat.n > 0 ? baseMean.map { thisStat.mean - $0 } : nil
 
             summaries.append(WeeklyMetricSummary(
                 metric: metric, thisWeek: thisStat, weekOverWeek: wow,

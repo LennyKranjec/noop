@@ -2613,29 +2613,34 @@ final class AppModel: ObservableObject {
         // The nightly absolute skin-temp mean isn't in repo.days (only the °C DEVIATION is), so z-score
         // the deviation against its own folded spread , a zero-centred personal baseline. RHR + HRV
         // z-score their raw columns. Oldest→newest.
-        let sorted = days.sorted { $0.day < $1.day }
-        // HEALTH_V2 H7a, the second skin path: an imported absolute °C is not a deviation, and folding it
-        // into the spread would poison every night's z. Absent instead.
-        func deviation(_ d: DailyMetric) -> Double? { IllnessInputFilter.skinDeviations([d.skinTempDevC]).first }
-        let skinState = Baselines.foldHistory(sorted.map(deviation), cfg: tempCfg)
-        let rhrState = Baselines.foldHistory(sorted.map { $0.restingHr.map(Double.init) }, cfg: rhrCfg)
-        let hrvState = Baselines.foldHistory(sorted.map { $0.avgHrv }, cfg: hrvCfg)
+        // PERF: the sort, the three whole-history folds and the per-night walk are pure, so they run off the
+        // main actor; only the classification and the publish stay here.
+        let (nights, curve, skinUsable): ([CyclePhaseEngine.Night], [Double], Bool) = await Task.detached(priority: .utility) {
+            let sorted = days.sorted { $0.day < $1.day }
+            // HEALTH_V2 H7a, the second skin path: an imported absolute °C is not a deviation, and folding it
+            // into the spread would poison every night's z. Absent instead.
+            func deviation(_ d: DailyMetric) -> Double? { IllnessInputFilter.skinDeviations([d.skinTempDevC]).first }
+            let skinState = Baselines.foldHistory(sorted.map(deviation), cfg: tempCfg)
+            let rhrState = Baselines.foldHistory(sorted.map { $0.restingHr.map(Double.init) }, cfg: rhrCfg)
+            let hrvState = Baselines.foldHistory(sorted.map { $0.avgHrv }, cfg: hrvCfg)
 
-        var nights: [CyclePhaseEngine.Night] = []
-        var curve: [Double] = []
-        for d in sorted {
-            let tempZ = deviation(d).map { skinState.usable ? Baselines.deviation($0, state: skinState).z : $0 / 0.3 }
-            let rhrZ = (rhrState.usable ? d.restingHr.map { Baselines.deviation(Double($0), state: rhrState).z } : nil)
-            let hrvZ = (hrvState.usable ? d.avgHrv.map { Baselines.deviation($0, state: hrvState).z } : nil)
-            nights.append(CyclePhaseEngine.Night(day: d.day, tempZ: tempZ, rhrZ: rhrZ, hrvZ: hrvZ))
-            if let fused = CyclePhaseEngine.fusedIndex(tempZ: tempZ, rhrZ: rhrZ, hrvZ: hrvZ) { curve.append(fused) }
-        }
+            var nightRows: [CyclePhaseEngine.Night] = []
+            var fusedCurve: [Double] = []
+            for d in sorted {
+                let tempZ = deviation(d).map { skinState.usable ? Baselines.deviation($0, state: skinState).z : $0 / 0.3 }
+                let rhrZ = (rhrState.usable ? d.restingHr.map { Baselines.deviation(Double($0), state: rhrState).z } : nil)
+                let hrvZ = (hrvState.usable ? d.avgHrv.map { Baselines.deviation($0, state: hrvState).z } : nil)
+                nightRows.append(CyclePhaseEngine.Night(day: d.day, tempZ: tempZ, rhrZ: rhrZ, hrvZ: hrvZ))
+                if let fused = CyclePhaseEngine.fusedIndex(tempZ: tempZ, rhrZ: rhrZ, hrvZ: hrvZ) { fusedCurve.append(fused) }
+            }
+            return (nightRows, fusedCurve, skinState.usable)
+        }.value
         // Optional user-entered cycle-day-1 anchors live under the isolated `noop-cycle` source.
         // The pure engine cross-validates them against the temperature shift rather than trusting a
         // mistimed log blindly.
         let loggedPeriodStarts = await repo.periodStarts()
         cyclePhase = CyclePhaseEngine.classify(nights,
-                                               baselineUsable: skinState.usable,
+                                               baselineUsable: skinUsable,
                                                loggedPeriodStarts: loggedPeriodStarts)
         cycleCurve = curve
     }
@@ -2648,13 +2653,15 @@ final class AppModel: ObservableObject {
         let from = now - 14 * 86_400
         let buckets = await repo.hrBuckets(from: from, to: now, bucketSeconds: 3_600)
         guard buckets.count >= 24 else { circadianPhase = nil; return }
-        let tz = TimeZone.current.secondsFromGMT()
         // Pool HR by LOCAL hour-of-day → mean bpm per hour as the activity proxy (higher HR ≈ more active).
+        // Each bucket takes the offset that held at ITS time: one offset for all fourteen days put a whole
+        // stretch an hour out across a daylight-saving change.
+        let zone = TimeZone.current
         var sums = [Double](repeating: 0, count: 24)
         var counts = [Int](repeating: 0, count: 24)
         var daySet = Set<Int>()
         for b in buckets {
-            let local = b.ts + tz
+            let local = b.ts + zone.secondsFromGMT(for: Date(timeIntervalSince1970: TimeInterval(b.ts)))
             let hour = (local % 86_400 + 86_400) % 86_400 / 3_600
             sums[hour] += b.bpm; counts[hour] += 1
             daySet.insert(local / 86_400)
@@ -2669,13 +2676,35 @@ final class AppModel: ObservableObject {
             bins: bins, daysObserved: daySet.count, habitualWakeHour: wakeHour)
     }
 
-    /// A coarse habitual wake hour (local) from the most recent banked sleep session's end time, for the
-    /// circadian schedule-offset comparison. nil when no sleep is banked.
-    private func habitualWakeHour() -> Double? {
-        guard let last = repo.sleeps.last else { return nil }
-        let tz = TimeZone.current.secondsFromGMT()
-        let local = (last.endTs + tz) % 86_400
-        return Double((local + 86_400) % 86_400) / 3_600.0
+    /// The habitual wake hour (local), for the circadian schedule-offset comparison: the circular mean of the
+    /// wake times of the main sleep of each of the last fourteen days. nil when no main sleep is banked.
+    ///
+    /// It used to be ONE session, `repo.sleeps.last`, whatever that array's order made it: the oldest cached
+    /// night or an afternoon nap could set the whole "earlier / later than your schedule" verdict (owner,
+    /// 2026-12: "the body clock shows nothing, the math looks wrong").
+    private func habitualWakeHour(now: Date = Date()) -> Double? {
+        let zone = TimeZone.current
+        let from = Int(now.timeIntervalSince1970) - 14 * 86_400
+        // The main sleep per wake day: the longest session of at least three hours ending that day.
+        var longestByDay: [Int: (length: Int, wakeHour: Double)] = [:]
+        for s in repo.sleeps where s.endTs >= from && s.endTs - s.startTs >= 3 * 3_600 {
+            let offset = zone.secondsFromGMT(for: Date(timeIntervalSince1970: TimeInterval(s.endTs)))
+            let local = s.endTs + offset
+            let day = Int((Double(local) / 86_400).rounded(.down))
+            let hour = Double(((local % 86_400) + 86_400) % 86_400) / 3_600.0
+            let length = s.endTs - s.startTs
+            if let held = longestByDay[day], held.length >= length { continue }
+            longestByDay[day] = (length, hour)
+        }
+        let hours = longestByDay.values.map { $0.wakeHour }
+        guard !hours.isEmpty else { return nil }
+        // Circular mean, so 23:50 and 00:10 average to midnight rather than noon.
+        let angle = 2 * Double.pi / 24
+        let x = hours.reduce(0) { $0 + cos($1 * angle) }
+        let y = hours.reduce(0) { $0 + sin($1 * angle) }
+        guard abs(x) > 1e-9 || abs(y) > 1e-9 else { return hours[0] }
+        let mean = atan2(y, x) / angle
+        return mean < 0 ? mean + 24 : mean
     }
 
     // MARK: - v5 local multi-device fusion adapter

@@ -355,6 +355,12 @@ struct LevelTimelineSheetView: View {
             VStack(alignment: .leading, spacing: 12) {
                 ForEach(LevelPart.allCases, id: \.rawValue) { part in
                     PartSparkView(part: part, history: model.history, best: model.partBests[part])
+                        // Tap: this part's line large and scrubbable, its best over the span as the rule.
+                        .chartDetail(title: Text(levelPartLabel(part)), target: model.partBests[part],
+                                     tint: levelPartTint(part),
+                                     series: model.history.compactMap { p in
+                                         p.parts[part].flatMap { ChartSeriesPoint(dayKey: p.day, value: $0) }
+                                     })
                 }
             }
             .padding(.top, 8)

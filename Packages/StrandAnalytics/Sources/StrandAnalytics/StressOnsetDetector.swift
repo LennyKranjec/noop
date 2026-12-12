@@ -205,11 +205,13 @@ public enum StressOnsetDetector {
         }
 
         // 2) Fast RMSSD over the latest clean beats. Clean first (range + Malik), then take the tail.
-        let cleanAll = HRVAnalyzer.cleanRR(rrBuffer.map { Double($0) })
-        let fastWindow = cleanAll.count > fastWindowBeats
-            ? Array(cleanAll.suffix(fastWindowBeats))
-            : cleanAll
-        guard fastWindow.count >= minBeats, let fast = HRVAnalyzer.rmssdRaw(fastWindow), fast > 0 else {
+        // Gap-aware, like every other RMSSD path: a difference across a removed beat is a splice.
+        let cleanAll = HRVAnalyzer.cleanRRGapAware(rrBuffer.map { Double($0) })
+        let k = Swift.min(cleanAll.nn.count, fastWindowBeats)
+        let fastWindow = Array(cleanAll.nn.suffix(k))
+        let fastContiguous = Array(cleanAll.contiguous.suffix(k))
+        guard fastWindow.count >= minBeats,
+              let fast = HRVAnalyzer.rmssdGapAware(fastWindow, fastContiguous), fast > 0 else {
             // Not enough signal — report, don't guess. Edge state is preserved (no crossing observed).
             return Decision(shouldNudge: false, reason: .insufficientData, buzzLoops: config.buzzLoops,
                             fastRMSSD: nil, baselineRMSSD: state.baselineRMSSD > 0 ? state.baselineRMSSD : nil,

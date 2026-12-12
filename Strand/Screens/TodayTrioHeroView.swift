@@ -116,7 +116,8 @@ private struct HeroRingColumn: View {
         VStack(spacing: TelosSpace.s) {
             TelosRing(value: score.value, scale: score.scale, color: score.tint, diameter: ringSize,
                       format: score.format, unit: score.unit, target: score.target,
-                      confidence: score.confidence, isCarried: score.isCarried)
+                      confidence: score.confidence, isCarried: score.isCarried,
+                      style: heroRingStyle(score.id))
             Text(score.label)
                 .font(TelosType.labelLarge)
                 .tracking(TelosType.Tracking.labelLarge)
@@ -155,7 +156,7 @@ private struct HeroScoreRow: View {
         HStack(spacing: TelosSpace.m) {
             TelosRing(value: score.value, scale: score.scale, color: score.tint, diameter: 44,
                       format: score.format, target: score.target, confidence: score.confidence,
-                      isCarried: score.isCarried, showsValue: false)
+                      isCarried: score.isCarried, showsValue: false, style: heroRingStyle(score.id))
             VStack(alignment: .leading, spacing: 2) {
                 Text(score.label)
                     .telosScale()
@@ -182,6 +183,17 @@ private struct HeroScoreRow: View {
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(Text(verbatim: score.accessibilityText))
         .accessibilityAddTraits(.isButton)
+    }
+}
+
+/// Each hero ring its own look (owner, 2026-12): Rest in pips like the sleep-stage bars, Charge deepening to
+/// its tip, Effort in fine ticks. By the hero's id: 0 Rest, 1 Charge, 2 Effort.
+func heroRingStyle(_ id: Int) -> TelosRingStyle {
+    switch id {
+    case 0: return .segmented(20)
+    case 1: return .gradient
+    case 2: return .ticks
+    default: return .solid
     }
 }
 

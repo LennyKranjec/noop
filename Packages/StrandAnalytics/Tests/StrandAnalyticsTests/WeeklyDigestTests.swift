@@ -343,6 +343,17 @@ final class WeeklyDigestTests: XCTestCase {
         XCTAssertEqual(a, b)   // same input → byte-identical digest
     }
 
+    func testEmptyWeekHasNoBaselineDelta() {
+        // Readings only in the baseline weeks (before last week); this week has none. Its placeholder
+        // mean of 0 must not turn into a "−55 vs baseline".
+        var charge: [String: Double] = [:]
+        for d in Self.daysBetween("2026-05-04", "2026-05-31") { charge[d] = 55 }
+        let c = WeeklyDigestEngine.build(byMetric: [.charge: charge], anchorDay: "2026-06-10").summary(.charge)!
+        XCTAssertEqual(c.thisWeek.n, 0)
+        XCTAssertEqual(c.baselineMean ?? -1, 55, accuracy: 1e-9)
+        XCTAssertNil(c.vsBaseline)
+    }
+
     // MARK: - Helpers
 
     /// Inclusive list of "yyyy-MM-dd" days from `start` to `end`, using the engine's own

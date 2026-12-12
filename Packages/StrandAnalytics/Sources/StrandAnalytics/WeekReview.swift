@@ -11,7 +11,8 @@ import Foundation
 // RULES (each has a test):
 //   * Plan vs done per component: `met` (≥ 90 %), `partly` (50–90 %), `missed` (< 50 %), `notMeasured`,
 //     or `notAsked`. Days whose guidance was easy or rest are taken OUT of the denominator — a shortfall
-//     the plan itself asked for is never a miss.
+//     the plan itself asked for is never a miss. (In an easy WEEK only rest days are: its targets are
+//     already reduced.)
 //   * A shortfall that the data cannot see (sessions without heart rate, a lift log not re-imported, too
 //     few worn days) is `notMeasured`, not `missed`.
 //   * VO₂max appears only as a MONTHLY MEDIAN with its ±5 ml/kg/min band, only when two consecutive months
@@ -175,7 +176,10 @@ public struct WeekReview: Equatable, Sendable {
         let week = WeekPlanEngine.weekDays(plan.weekStart)
         let planned = week.filter { d in
             guard let k = guidanceByDay[d] else { return true }
-            return k != .easy && k != .rest
+            if k == .rest { return false }
+            // An easy WEEK's targets are already the reduced ones, and every day of it is guided "easy":
+            // taking those days out again cut the target to zero, so an easy week was never reviewed.
+            return k != .easy || plan.type == .easy
         }
         let fraction = Double(planned.count) / 7.0
         let acts = week.compactMap { byDay[$0] }

@@ -44,19 +44,31 @@ enum TreadmillTestHistory {
 }
 
 /// Saturday 9:00, unless this week already has a test. One-shot notices for the coming weeks, re-planned whenever
-/// the test screen opens or a test ends.
+/// the test screen opens, a test ends, or (once a day) the app comes to the foreground.
 enum TreadmillTestReminder {
     static let enabledKey = "vo2max.treadmillTest.saturdayReminder"
-    static let weeksAhead = 8
+    static let weeksAhead = 12
     private static let idPrefix = "treadmill-test-saturday-"
+    /// When the notices were last planned, so the foreground hook runs at most once a day.
+    private static let plannedKey = "vo2max.treadmillTest.reminderPlannedAt"
 
     static var isEnabled: Bool { UserDefaults.standard.bool(forKey: enabledKey) }
+
+    /// Foreground hook: cheap, at most once per calendar day, and only when the reminder is on.
+    static func replanIfDue(now: Date = Date()) {
+        let d = UserDefaults.standard
+        guard d.bool(forKey: enabledKey) else { return }
+        if let last = d.object(forKey: plannedKey) as? Date, Calendar.current.isDate(last, inSameDayAs: now) { return }
+        d.set(now, forKey: plannedKey)
+        Task { await TreadmillTestReminder.refresh() }
+    }
 
     static func refresh() async {
         let center = UNUserNotificationCenter.current()
         let ids = (0..<weeksAhead).map { idPrefix + String($0) }
         center.removePendingNotificationRequests(withIdentifiers: ids)
         guard isEnabled else { return }
+        UserDefaults.standard.set(Date(), forKey: plannedKey)
         let status = await NotificationPermission.status()
         guard NotificationPermission.delivers(status) else { return }
         let calendar = Calendar.current

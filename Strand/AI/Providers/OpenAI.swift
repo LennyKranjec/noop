@@ -50,7 +50,10 @@ struct OpenAIClient: AIProviderClient {
 
         var body: [String: Any] = ["model": model, "messages": wire, "stream": true]
         body["temperature"] = 0.6
-        body["max_tokens"] = 4096
+        // The streamed path is the chat and the brief, which are asked to be short. 2048 still leaves a
+        // reasoning model (gpt-oss on Groq) room to think AND answer, and a provider that counts the cap
+        // against the per-minute allowance (a 5,200-token chat plus 4096 overran an 8,000 TPM key) now fits.
+        body["max_tokens"] = 2048
         // ASK FOR THE BILL. A streamed turn reports no usage at all unless this is set, and the daily
         // allowance the coach runs on is metered in tokens — without it the budget reading would count
         // only the handful of turns that happen not to stream and then look comfortable right up to the

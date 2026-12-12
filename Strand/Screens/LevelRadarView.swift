@@ -233,7 +233,7 @@ struct LevelRadarView: View {
                     .foregroundStyle(TelosColor.textTertiary)
             } else {
                 LevelCountingNumeral(value: shown)
-                    .font(TelosType.numeralFont(size: numeralSize, weight: .semibold))
+                    .font(TelosType.levelNumeralFont(size: numeralSize * 1.1))   // the Level's own face
                     .foregroundStyle(TelosColor.textPrimary)
                     .lineLimit(1)
                     .minimumScaleFactor(0.6)
@@ -343,13 +343,16 @@ private struct LevelWebShape: Shape {
 /// that part moved against the week before (`LevelPartTrend`). A part with no data is a hollow dot in the centre with
 /// a dimmed symbol, never a middle value, and has no trend.
 ///
-/// Cost: static shapes; the web opens once per new level (0.9 s), then nothing moves.
+/// Cost: static shapes, drawn once per new level; nothing moves.
 struct LevelPentagonHero: View {
     let breakdown: LevelBreakdown?
     /// The written level a week earlier, nil when there is none.
     let weekAgo: LevelBreakdown?
     /// The level shown is not today's yet: drawn fainter, like the number beside it.
     let pending: Bool
+    /// Each part's personal best, 0–100 (owner, 2026-12: "the maximum values as in the pop-up"). Drawn as the
+    /// same dashed gold line the Level sheet's radar draws; nil draws nothing.
+    var best: [LevelPart: Double]? = nil
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ObservedObject private var motion = NoopMotionState.shared
@@ -366,12 +369,21 @@ struct LevelPentagonHero: View {
             let radius = side / 2 * 0.60
             let scores = radarParts.map { score($0) }
             // Past the wearer's own 100 the whole scale shrinks, rings included, so the web never reaches the symbols.
-            let divisor = max(1, scores.compactMap { $0 }.filter(\.isFinite).map { $0 / 100 }.max() ?? 0)
+            let bestScores: [Double] = best.map { b in radarParts.map { b[$0] ?? 0 } } ?? []
+            let divisor = max(1, (scores.compactMap { $0 } + bestScores).filter(\.isFinite).map { $0 / 100 }.max() ?? 0)
             let reach = scores.map { max(0, ($0 ?? 0) / 100) / divisor }
+            let bestReach = bestScores.map { max(0, $0 / 100) / divisor }
             let hasWeb = scores.contains { $0 != nil }
             ZStack {
                 ring(side: radius * 2 / CGFloat(divisor), strong: true)
                 ring(side: radius / CGFloat(divisor), strong: false)
+                // The personal best, under the live web, as in the Level sheet.
+                if bestReach.contains(where: { $0 > 0 }) {
+                    LevelWebShape(reach: bestReach, radius: radius, reveal: reveal)
+                        .stroke(TelosColor.bestGold.opacity(0.85),
+                                style: StrokeStyle(lineWidth: TelosStroke.strong, dash: [3, 3]))
+                        .accessibilityHidden(true)
+                }
                 if hasWeb {
                     // THE WEB LIFTED OFF THE GROUND (owner, 2026-12: "a little shadow, a bit more 3D"; the first,
                     // black one vanished on the dark ground). Two layers under the web, both from an OPAQUE copy of
@@ -484,12 +496,9 @@ struct LevelPentagonHero: View {
             reveal = 0
             return
         }
-        if motion.poseStill(reduceMotion) {
-            reveal = 1
-            return
-        }
-        reveal = 0
-        withAnimation(.easeOut(duration: levelSlotSeconds)) { reveal = 1 }
+        // NO OPENING ANIMATION ON HOME (owner, 2026-12: "the pentagon animation lags, improve or remove"). Growing
+        // the web re-blurred both shadow layers and moved every dot on each frame; it is now simply drawn.
+        reveal = 1
     }
 }
 

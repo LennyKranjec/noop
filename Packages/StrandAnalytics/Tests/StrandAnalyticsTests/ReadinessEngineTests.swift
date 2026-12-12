@@ -83,4 +83,42 @@ final class ReadinessEngineTests: XCTestCase {
         XCTAssertNil(ReadinessEngine.sampleSD([5]))
         XCTAssertNil(ReadinessEngine.mean([]))
     }
+
+    func testAcwrForPastDayIgnoresLaterRows() {
+        // Steady 10 through day 28, then a hard week. Read as of day 28 the load is steady: the later
+        // rows belong to another week and must not leak into its 7- and 28-day windows.
+        var days: [DailyMetric] = []
+        for i in 1...28 { days.append(d(i, hrv: 60, rhr: 52, strain: 10)) }
+        for i in 29...31 { days.append(d(i, hrv: 60, rhr: 52, strain: 40)) }
+        let r = ReadinessEngine.evaluate(days: days, today: "2024-03-28")
+        XCTAssertEqual(r.acwr ?? -1, 1.0, accuracy: 1e-9)
+    }
+
+    func testTodaysStaleEffortIsNotADayOfLoad() {
+        // Steady 50 a day; this morning's row still reads the stale 0 before its first rescore. The
+        // windows end yesterday, so the load is steady: 1.00, not 0.89.
+        var days: [DailyMetric] = []
+        for i in 1...28 { days.append(d(i, hrv: 60, rhr: 52, strain: 50)) }
+        days.append(d(29, hrv: 60, rhr: 52, strain: 0))
+        let r = ReadinessEngine.evaluate(days: days, today: "2024-03-29")
+        XCTAssertEqual(r.acwr ?? -1, 1.0, accuracy: 1e-9)
+        XCTAssertEqual(r.signals.first { $0.key == "acwr" }?.evidence, "7d 50.0 / 28d 50.0")
+    }
+
+    func testUnobservedDaysInsideTheWindowAreSkippedNotZeroed() {
+        // Day 24 has no row and day 25 a row with no strain: both unobserved, so neither is a 0-load
+        // day (zeroed, the ACWR would read 0.77). The windows are still calendar days, so the 7-day mean
+        // is over the 5 observed days of 22–28, not the last 7 rows.
+        var days: [DailyMetric] = []
+        for i in 1...28 where i != 24 { days.append(d(i, hrv: 60, rhr: 52, strain: i == 25 ? nil : 10)) }
+        days.append(d(29, hrv: 60, rhr: 52, strain: 10))
+        let r = ReadinessEngine.evaluate(days: days, today: "2024-03-29")
+        XCTAssertEqual(r.acwr ?? -1, 1.0, accuracy: 1e-9)
+
+        // A week mostly off the wrist (3 observed days of 7) is too thin for an acute load.
+        var thin: [DailyMetric] = []
+        for i in 1...28 where i < 22 || i > 25 { thin.append(d(i, hrv: 60, rhr: 52, strain: 10)) }
+        thin.append(d(29, hrv: 60, rhr: 52, strain: 10))
+        XCTAssertNil(ReadinessEngine.evaluate(days: thin, today: "2024-03-29").acwr)
+    }
 }

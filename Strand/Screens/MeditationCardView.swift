@@ -228,9 +228,17 @@ struct MeditationCardView: View {
             if weekly {
                 MeditationWeekField(weeks: p.weeks)
                     .frame(height: 92)
+                    // Tap: the weeks as a scrubbable line; weeks before the first session are left out.
+                    .chartDetail(title: "Minutes per week", unit: "min", tint: TelosColor.violet,
+                                 series: p.weeks.filter { !$0.isBeforeEra }
+                                     .map { ChartSeriesPoint(date: $0.start, value: $0.minutes) })
             } else {
                 MeditationBarField(days: p.window)
                     .frame(height: 92)
+                    // Tap: the days as a scrubbable line; untracked days are left out, never drawn as zero.
+                    .chartDetail(title: "Minutes per day", unit: "min", tint: TelosColor.violet,
+                                 series: p.window.filter { $0.state != .beforeEra && $0.state != .notMeasured }
+                                     .map { ChartSeriesPoint(date: $0.date, value: $0.minutes) })
             }
             Text(weekly
                  ? "Dashed: the week's minimums added up (5 min a day before 29 Sep 2026, 10 min from it)."
@@ -441,7 +449,9 @@ struct MeditationCardView: View {
         recent = Array(all.prefix(10))
         // The deduction exactly as the level engine made it (`LevelBreakdown.meditationPenalty`), never a
         // second computation of it.
-        levelDeduction = LevelBarModel.shared.trend?.now?.meditationPenalty
+        // A pending Level is an earlier day's, and the copy below says "today's": nil reads "not settled yet".
+        let trend = LevelBarModel.shared.trend
+        levelDeduction = trend?.pendingToday == true ? nil : trend?.now?.meditationPenalty
     }
 
     private static let whenFormatter: DateFormatter = {

@@ -55,6 +55,7 @@ struct HomeLevelOrbRow: View {
                         .frame(height: Self.pentagonSide)
                         .frame(maxWidth: .infinity)
                     block
+                    LevelLeverCluster(trend: trend, alignment: .leading)
                     HomeQuestProgressRing(diameter: Self.ringSide)
                 }
             } else {
@@ -63,6 +64,8 @@ struct HomeLevelOrbRow: View {
                 HStack(alignment: .center, spacing: TelosSpace.s) {
                     VStack(alignment: .leading, spacing: TelosSpace.s) {
                         block
+                        // THE WEAKEST PARTS, small, as the strip over the other tabs shows them (owner, 2026-12).
+                        LevelLeverCluster(trend: trend, alignment: .leading)
                         HomeQuestProgressRing(diameter: Self.ringSide)
                     }
                     .layoutPriority(1)
@@ -83,7 +86,8 @@ struct HomeLevelOrbRow: View {
             TelosHaptics.play(.select)
             onOpenLevel()
         } label: {
-            LevelPentagonHero(breakdown: breakdown, weekAgo: weekAgo, pending: pending)
+            LevelPentagonHero(breakdown: breakdown, weekAgo: weekAgo, pending: pending,
+                              best: levelBar.partBests.isEmpty ? nil : levelBar.partBests)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -123,7 +127,7 @@ private struct HomeLevelBlock: View {
                     // UNBOUNDED: printed as it is, never clamped. The stand-in day (today's not written yet)
                     // is dimmed like the level strip dims it, and says why below.
                     Text(verbatim: TelosFormat.integer(level))
-                        .telosNumeral(.hero)
+                        .telosLevelNumeral(.hero)
                         .foregroundStyle(pending ? TelosColor.textSecondary : TelosColor.textPrimary)
                         .lineLimit(1)
                         .minimumScaleFactor(0.5)
@@ -439,6 +443,10 @@ struct HomeStripItem: Identifiable {
     let value: String
     /// A second short line under the value (the UV peak), optional.
     var detail: String? = nil
+    /// A second figure under the value with its own small label (resting HR under HRV). With it, both figures
+    /// are set a size smaller so the cell keeps its height.
+    var secondLabel: String? = nil
+    var secondValue: String? = nil
     let glyph: String
     let tint: Color
     /// Where a tap goes; nil = not a link.
@@ -465,7 +473,7 @@ struct HomeVitalsStrip: View {
         .padding(.vertical, TelosSpace.m)
         .padding(.horizontal, TelosSpace.s)
         .frame(maxWidth: .infinity)
-        .background(NoopPanelSurface(cornerRadius: TelosRadius.card))
+        .background(NoopPanelSurface(cornerRadius: TelosRadius.card, elevated: true))   // a special tile: lifted
     }
 
     @ViewBuilder
@@ -491,10 +499,22 @@ struct HomeVitalsStrip: View {
                     .lineLimit(1)
                     .minimumScaleFactor(0.8)
                 Text(verbatim: item.value)
-                    .font(TelosType.numeralS)
+                    .font(item.secondValue == nil ? TelosType.numeralS : TelosType.numeralXS)
                     .foregroundStyle(item.value == TelosType.absent ? TelosColor.textTertiary : TelosColor.textPrimary)
                     .lineLimit(1)
                     .minimumScaleFactor(0.7)
+                if let second = item.secondValue {
+                    HStack(alignment: .firstTextBaseline, spacing: TelosSpace.xxs) {
+                        Text(verbatim: item.secondLabel ?? "")
+                            .font(TelosType.caption)
+                            .foregroundStyle(TelosColor.textTertiary)
+                        Text(verbatim: second)
+                            .font(TelosType.numeralXS)
+                            .foregroundStyle(second == TelosType.absent ? TelosColor.textTertiary : TelosColor.textPrimary)
+                    }
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
+                }
                 if let detail = item.detail {
                     Text(verbatim: detail)
                         .font(TelosType.caption)

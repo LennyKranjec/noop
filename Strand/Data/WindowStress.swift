@@ -55,7 +55,9 @@ enum WindowStress {
         if let hit = hoursByDay[key] { return hit }
         let start = calendar.startOfDay(for: date)
         let from = Int(start.timeIntervalSince1970)
-        let to = from + 86_400
+        // The next local midnight, not +24 h: a DST day is 23 or 25 hours long.
+        let to = calendar.date(byAdding: .day, value: 1, to: start).map { Int($0.timeIntervalSince1970) }
+            ?? from + 86_400
         let hr = await repo.hrSamples(from: from, to: to, limit: 200_000)
         guard hr.count >= DaytimeStress.minHourHRSamples else {
             hoursByDay[key] = []

@@ -91,7 +91,7 @@ public enum StrainScorer {
     /// Banister pays at EVERY intensity by design, which is the point: it catches the intermittent work
     /// Edwards zeroes. The side effect is that sixteen waking hours of doing nothing accumulate real
     /// TRIMP, so a desk day cannot score zero however still you are — while the same day under Edwards,
-    /// whose first zone starts at 50% HRR, scores exactly zero. A 24 h day held at 5% HRR scores 0 under
+    /// whose first zone starts at 50% HRmax, scores exactly zero. A 24 h day held at 5% HRR scores 0 under
     /// Edwards and 45 under Banister on the shipped constants. That is not two recipes on one axis; that
     /// is two axes (#1624).
     ///

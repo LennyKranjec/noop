@@ -319,7 +319,13 @@ public enum RangeReportEngine {
             let firstMean = firstHalf.isEmpty ? mn : mean(firstHalf)
             let secondMean = secondHalf.isEmpty ? mn : mean(secondHalf)
 
-            let slope = leastSquaresSlope(values)
+            // Against the CALENDAR day, not the position: the thresholds are per day, and a gappy
+            // series (nights without a reading) would otherwise read steeper than it is.
+            let xs: [Double] = days.compactMap { k -> Double? in
+                guard let p = parseYMD(k) else { return nil }
+                return Double(julianDayNumber(p.0, p.1, p.2))
+            }
+            let slope = xs.count == n ? leastSquaresSlope(x: xs, y: values) : leastSquaresSlope(values)
             let trend = trendFromSlope(slope, threshold: metric.trendSlopeThreshold)
 
             let latest = DayValue(day: days[n - 1], value: values[n - 1])
@@ -513,6 +519,21 @@ public enum RangeReportEngine {
         for (i, v) in values.enumerated() {
             let dx = Double(i) - meanX
             num += dx * (v - meanY)
+            den += dx * dx
+        }
+        return den == 0 ? 0 : num / den
+    }
+
+    /// OLS slope of `y` against `x` (day numbers, so per calendar day); 0 for < 2 points.
+    static func leastSquaresSlope(x: [Double], y: [Double]) -> Double {
+        let n = y.count
+        guard n >= 2, x.count == n else { return 0 }
+        let meanX = mean(x)
+        let meanY = mean(y)
+        var num = 0.0, den = 0.0
+        for i in 0..<n {
+            let dx = x[i] - meanX
+            num += dx * (y[i] - meanY)
             den += dx * dx
         }
         return den == 0 ? 0 : num / den

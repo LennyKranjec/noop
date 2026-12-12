@@ -970,6 +970,9 @@ struct TodayView: View {
         if rawSource.hasSuffix("-noop") { return String(localized: "On-device") }
         if rawSource == deviceId || rawSource == Repository.whoopSource { return Self.whoopBrandName }
         if rawSource == Repository.appleHealthSource { return "Apple Health" }
+        // The morning weigh-in and the health store's live macro read, folded into their catalog metrics.
+        if rawSource == Repository.manualWeightSource { return String(localized: "Weigh-in") }
+        if rawSource == Repository.healthNutritionSource { return "Apple Health" }
         // Localize the non-brand source names here rather than exposing the analytics layer's
         // intentionally locale-free wire/display vocabulary on Home.
         switch FusionSource(rawValue: rawSource) {
@@ -2602,7 +2605,8 @@ struct TodayView: View {
             VStack(alignment: .leading, spacing: NoopMetrics.sectionGap) {
                 ForEach(cards) { card in
                     if let route = card.route {
-                        NavigationLink(value: route) { hostedCard(for: card) }
+                        // The link owns the tap: its destination opens the chart's own detail.
+                        NavigationLink(value: route) { hostedCard(for: card).environment(\.chartDetailEnabled, false) }
                             .buttonStyle(.plain)
                     } else {
                         hostedCard(for: card)

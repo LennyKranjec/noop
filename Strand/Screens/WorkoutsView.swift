@@ -382,6 +382,14 @@ struct WorkoutsView: View {
                     VStack(alignment: .leading, spacing: 12) {
                         WorkoutRecoveryTrendChart(points: recoveryTrend)
                             .frame(height: NoopMetrics.chartHeight)
+                            // Tap: the headline 1-minute recovery per workout, scrubbable.
+                            .chartDetail(title: Text(verbatim: String(localized: "Recovery Trend") + " · " + String(localized: "1 min")),
+                                         unit: "bpm", tint: StrandPalette.metricRose,
+                                         series: recoveryTrend.compactMap { p in
+                                             p.result.after1Minute.map {
+                                                 ChartSeriesPoint(date: Date(timeIntervalSince1970: TimeInterval(p.startTs)), value: Double($0))
+                                             }
+                                         })
                         HStack(spacing: 16) {
                             recoveryLegend("1 min", color: StrandPalette.metricRose)
                             recoveryLegend("2 min", color: StrandPalette.metricCyan)
@@ -898,6 +906,9 @@ struct WorkoutsView: View {
                         .aspectRatio(13.0 / 7.6, contentMode: .fit)
                         .frame(maxWidth: .infinity)
                         .accessibilityLabel(Text("Active-calorie heatmap, last 13 weeks"))
+                        // Tap: every stored day's active calories as a scrubbable line.
+                        .chartDetail(title: "Active calories", unit: "kcal", tint: StrandPalette.effortColor,
+                                     series: dailyKcal.compactMap { ChartSeriesPoint(dayKey: $0.key, value: $0.value) })
                         HStack(spacing: 4) {
                             Text("Less").font(StrandFont.caption).foregroundStyle(StrandPalette.textTertiary)
                             ForEach(0..<5, id: \.self) { lvl in

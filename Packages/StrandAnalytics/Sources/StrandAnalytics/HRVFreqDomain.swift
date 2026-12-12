@@ -177,7 +177,11 @@ public enum HRVFreqDomain {
             first = false
             f += freqStepHz
         }
-        return power
+        // The normalised periodogram is unitless (peak ~ n/2), so its integral read ~0.5 whatever the
+        // real power. Undo the 1/σ² and apply the one-sided PSD scale 2·Δt (Δt = span / n), so the
+        // integral over all bands ≈ the variance and each band is genuinely ms². Ratios are unchanged.
+        let spanSec = (times.last ?? 0) - (times.first ?? 0)
+        return power * 2.0 * variance * spanSec / n
     }
 
     /// Lomb-Scargle normalised power at a single angular frequency (Press et al., Numerical Recipes form).
@@ -208,7 +212,7 @@ public enum HRVFreqDomain {
         }
         let cosPart = cDen > 0 ? (cTerm * cTerm) / cDen : 0.0
         let sinPart = sDen > 0 ? (sTerm * sTerm) / sDen : 0.0
-        // Normalised by 2*variance so the spectrum is a power-spectral-density estimate in ms^2/Hz.
+        // Press et al. normalised power (unitless); `bandPower` rescales its integral to ms^2.
         return (cosPart + sinPart) / (2.0 * variance)
     }
 }

@@ -70,7 +70,9 @@ struct TelosTabBar: View {
         HStack(spacing: TelosSpace.xxs) {
             ForEach(items) { item in
                 TelosTabButton(item: item, isSelected: item.tag == selected) {
-                    TelosHaptics.play(.select, action: "tab.\(item.tag)")
+                    // A firm, crisp tap on every switch (owner, 2026-12: "more haptics, at least on tab switch");
+                    // the faint selection tick was barely felt.
+                    TelosHaptics.play(.commit, action: "tab.\(item.tag)")
                     onSelect(item.tag)
                 }
             }

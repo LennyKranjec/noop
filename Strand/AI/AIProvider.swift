@@ -261,36 +261,6 @@ protocol AIProviderClient {
         session: URLSession,
         onDelta: (String) -> Void
     ) async throws
-
-    /// K11: Stream a chat turn with an optional inline image (base64 PNG). Only Gemini implements
-    /// this; the default implementation ignores the image and calls `stream`. This keeps the
-    /// multimodal path opt-in without changing every provider's `stream` signature.
-    func streamWithImage(
-        key: String,
-        model: String,
-        systemPrompt: String,
-        messages: [(role: ChatMessage.Role, content: String)],
-        inlineImage: String?,
-        session: URLSession,
-        onDelta: (String) -> Void
-    ) async throws
-}
-
-extension AIProviderClient {
-    /// K11: Default — ignore the image, delegate to `stream`. Providers without multimodal support
-    /// (OpenAI, Anthropic, Custom) use this; only Gemini overrides it.
-    func streamWithImage(
-        key: String,
-        model: String,
-        systemPrompt: String,
-        messages: [(role: ChatMessage.Role, content: String)],
-        inlineImage: String?,
-        session: URLSession,
-        onDelta: (String) -> Void
-    ) async throws {
-        try await stream(key: key, model: model, systemPrompt: systemPrompt,
-                         messages: messages, session: session, onDelta: onDelta)
-    }
 }
 
 extension AIProviderClient {

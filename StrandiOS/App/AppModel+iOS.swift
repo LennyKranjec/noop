@@ -24,6 +24,7 @@ extension AppModel {
     /// ask coach). Call when the app becomes active. The optional `router` lets the ask-coach
     /// intent navigate to the Coach tab after sending the question.
     func drainPendingIntents(router: NavRouter? = nil) {
+        TreadmillTestReminder.replanIfDue()   // keeps the Saturday test reminders from lapsing; once a day at most
         for item in PendingIntents.drain() {
             switch item.action {
             case .markMoment: markMoment(at: item.date ?? Date())

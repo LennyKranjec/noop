@@ -52,6 +52,10 @@ final class ProjectionSource: ObservableObject {
     /// HR, HRV, VO₂max, lifts). `weekly` holds only COMPLETE weeks, so its last value is last week's median,
     /// which a goal chart must never label "today".
     @Published private(set) var latestReading: [String: DatedValue] = [:]
+    /// The last twelve weeks of single readings per metric (the Level and its parts from the ledger, resting HR,
+    /// HRV, VO₂max, lifts), oldest first, today included. The goal chart draws them under its weekly medians so
+    /// it shows the same days as the Level sheet's timeline (owner, 2026-12: "the two graphs differ").
+    @Published private(set) var recentDaily: [String: [DatedValue]] = [:]
     /// The main lifts (most sessions first) and every lift with an estimate.
     @Published private(set) var mainLifts: [String] = []
     @Published private(set) var allLifts: [String] = []
@@ -260,8 +264,16 @@ final class ProjectionSource: ObservableObject {
 
         // The newest single reading per metric, before the weekly fold drops the week in progress.
         var latestOut: [String: DatedValue] = [:]
+        var recentOut: [String: [DatedValue]] = [:]
+        let recentFrom = WeeklyDigestEngine.addDays(today, -7 * 12)
         for (id, values) in daily {
             if let last = values.filter({ $0.value.isFinite }).max(by: { $0.day < $1.day }) { latestOut[id] = last }
+            guard let metric = ProjectionMetricID(id: id),
+                  metric.kind == .level || metric.kind == .levelPart || Self.hasSingleReadings(metric) else { continue }
+            // One value per day (the last written wins, as the weekly fold reads it), oldest first.
+            var byDay: [String: Double] = [:]
+            for v in values where v.value.isFinite && v.day >= recentFrom && v.day <= today { byDay[v.day] = v.value }
+            recentOut[id] = byDay.keys.sorted().map { DatedValue(day: $0, value: byDay[$0] ?? 0) }
         }
 
         // Weekly series.
@@ -336,6 +348,7 @@ final class ProjectionSource: ObservableObject {
         plans = planOut
         weekly = weeklyOut
         latestReading = latestOut
+        recentDaily = recentOut
         let ordered = lifts.sorted { ($0.sessions, $1.name) > ($1.sessions, $0.name) }.map { $0.name }
         mainLifts = Array(ordered.prefix(Self.mainLiftCount))
         allLifts = ordered

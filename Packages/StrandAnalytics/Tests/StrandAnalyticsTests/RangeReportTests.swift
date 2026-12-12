@@ -343,4 +343,16 @@ final class RangeReportTests: XCTestCase {
                                         start: "2026-06-01", end: "2026-06-04")
         XCTAssertEqual(a, b)
     }
+
+    func testTrendSlopeIsPerCalendarDayOnAGappySeries() {
+        // HRV on every other night, +0.5 ms per reading = +0.25 ms/day: under the 0.4 ms/day threshold.
+        // Read per POSITION it was 0.5 and wrongly "rising".
+        var series: [String: Double] = [:]
+        for i in 0..<15 { series[String(format: "2026-06-%02d", 1 + 2 * i)] = 50 + 0.5 * Double(i) }
+        let s = RangeReportEngine.build(metrics: [.hrv: series],
+                                        start: "2026-06-01", end: "2026-06-30").stat(.hrv)!
+        XCTAssertEqual(s.n, 15)
+        XCTAssertEqual(s.trend, .flat)
+        XCTAssertEqual(RangeReportEngine.leastSquaresSlope(x: [0, 2, 4], y: [1, 2, 3]), 0.5, accuracy: 1e-12)
+    }
 }

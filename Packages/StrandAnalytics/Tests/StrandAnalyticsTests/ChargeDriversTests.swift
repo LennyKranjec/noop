@@ -237,6 +237,26 @@ final class ChargeDriversTests: XCTestCase {
         XCTAssertEqual(sleep.baselineText, "")
     }
 
+    func testHRVTextAndPointsShareTheLnCentre() {
+        // ms mean 55, ln centre ln(52): the score's neutral HRV is 52 ms (the geometric mean). 53.5 ms
+        // sits between the two; the text must say "above" because the points do.
+        let ms = baseline(mean: 55, sigma: 6)
+        let ln = baseline(mean: log(52.0), sigma: 0.1)
+        func hrvRow(_ v: Double) -> ChargeDriver {
+            RecoveryScorer.chargeDrivers(hrv: v, rhr: 58, resp: nil, hrvBaseline: ms,
+                                         rhrBaseline: baseline(mean: 58, sigma: 3), respBaseline: nil,
+                                         sleepPerf: 0.85, skinTempDev: nil, hrvLnBaseline: ln)
+                .first { $0.label == "Heart rate variability" }!
+        }
+        let between = hrvRow(53.5)
+        XCTAssertGreaterThan(between.deltaPoints, 0)
+        XCTAssertTrue(between.verdict.hasPrefix("above baseline"), between.verdict)
+        XCTAssertEqual(between.baselineText, "52 ms baseline")
+        let under = hrvRow(51)
+        XCTAssertLessThan(under.deltaPoints, 0)
+        XCTAssertTrue(under.verdict.hasPrefix("below baseline"), under.verdict)
+    }
+
     func testSkinTempAndRespirationFormattingUseSharedPOSIXContract() {
         let expectedSkinText: [(Double, String)] = [
             (-0.35, "-0.4 C vs baseline"),

@@ -25,9 +25,13 @@ import StrandImport
 // carries the figure; lighting an arbitrary share of it would invent the goal. The macro dots DO fill,
 // because a macro target is derivable from body mass — and when it is not, they stay unlit.
 //
-// AN ABSENT MACRO IS "0g" ONLY WHEN THE DIARY WAS OPENED. With nothing logged at all the tile says so
-// in words underneath rather than printing three zeros, because "you ate no fat today" is a claim and
-// "your diary has not been opened" is the truth.
+// AN ABSENT MACRO IS "0g" ONLY WHEN THE DIARY WAS OPENED. With nothing logged at all every figure is
+// "—" and the tile says so in words underneath, because "you ate no fat today" is a claim and "your
+// diary has not been opened" is the truth.
+//
+// EACH FIGURE OPENS ITS OWN HISTORY: a tap on the energy or a macro opens the last 30 days of it in the
+// scrubbable detail (`.chartDetail`). The days are read with today's, in the same `load`, through the
+// catalog's merged read (`Repository.exploreSeries` folds the health store's macros into the CSV's).
 
 /// One day's macros, all four independently absent-able.
 struct DayMacros: Equatable {
@@ -48,6 +52,11 @@ struct NutritionTileView: View {
 
     @State private var macros = DayMacros()
     @State private var loaded = false
+    /// The last 30 days of each macro key, both sources merged by day — what the detail charts draw.
+    @State private var history: [String: [(day: String, value: Double)]] = [:]
+
+    private static let keys = [NutritionCsvImporter.Keys.caloriesIn, NutritionCsvImporter.Keys.proteinG,
+                               NutritionCsvImporter.Keys.carbsG, NutritionCsvImporter.Keys.fatG]
 
     var body: some View {
         StrandCard {
@@ -56,6 +65,8 @@ struct NutritionTileView: View {
                 HStack(alignment: .center, spacing: 16) {
                     EnergyArc(kcal: macros.kcal)
                         .frame(width: 96, height: 96)
+                        .chartDetail(title: "Calories In", unit: "kcal", tint: StrandPalette.metricAmber,
+                                     series: points(NutritionCsvImporter.Keys.caloriesIn))
                     macroColumns
                 }
                 if loaded, macros.isEmpty {
@@ -89,36 +100,48 @@ struct NutritionTileView: View {
     }
 
     private var macroColumns: some View {
-        HStack(alignment: .top, spacing: 12) {
-            MacroColumn(icon: "drop.fill", grams: macros.fatG,
+        let logged = !macros.isEmpty
+        return HStack(alignment: .top, spacing: 12) {
+            MacroColumn(icon: "drop.fill", grams: macros.fatG, logged: logged,
                         target: 70, tint: StrandPalette.metricCyan, label: "Fat")
-            MacroColumn(icon: "leaf.fill", grams: macros.carbsG,
+                .chartDetail(title: "Fat", unit: "g", tint: StrandPalette.metricCyan,
+                             series: points(NutritionCsvImporter.Keys.fatG))
+            MacroColumn(icon: "leaf.fill", grams: macros.carbsG, logged: logged,
                         target: 250, tint: StrandPalette.metricAmber, label: "Carbs")
-            MacroColumn(icon: "fish.fill", grams: macros.proteinG,
+                .chartDetail(title: "Carbs", unit: "g", tint: StrandPalette.metricAmber,
+                             series: points(NutritionCsvImporter.Keys.carbsG))
+            MacroColumn(icon: "fish.fill", grams: macros.proteinG, logged: logged,
                         target: 140, tint: StrandPalette.metricRose, label: "Protein")
+                .chartDetail(title: "Protein", unit: "g", tint: StrandPalette.metricRose,
+                             series: points(NutritionCsvImporter.Keys.proteinG))
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    /// The four keys, read across every source that writes them.
+    /// One key's loaded days as chart points (built only when its detail opens).
+    private func points(_ key: String) -> [ChartSeriesPoint] {
+        (history[key] ?? []).compactMap { ChartSeriesPoint(dayKey: $0.day, value: $0.value) }
+    }
+
+    /// The four keys over the last 30 days, read across every source that writes them.
     ///
-    /// NEWEST WINS PER FIELD. A day's macros are a running total, so a later write is the fuller one —
-    /// and the two writers (the health store's live read and a CSV import) both write whole days.
+    /// ONE FIGURE PER DAY. The health store's live read and a CSV import both write whole days; where both
+    /// carry a day the CSV's stands, as it always did here (`Repository.foldedSource`). Today's figures
+    /// are the last day of the same read, so the tile and its charts can never disagree.
     private func load() async {
         let today = Repository.localDayKey(Date())
-        func newest(_ key: String) async -> Double? {
-            var best: Double?
-            for source in [HealthKitNutritionSourceId, NutritionCsvImporter.sourceId] {
-                let rows = await repo.series(key: key, source: source, from: today, to: today)
-                if let v = rows.last?.value { best = v }
-            }
-            return best
+        var byKey: [String: [(day: String, value: Double)]] = [:]
+        for key in Self.keys {
+            byKey[key] = await repo.exploreSeries(key: key, source: NutritionCsvImporter.sourceId, days: 30)
         }
+        let read = byKey
+        let todays: (String) -> Double? = { key in read[key]?.last(where: { $0.day == today })?.value }
+        history = read
         macros = DayMacros(
-            kcal: await newest(NutritionCsvImporter.Keys.caloriesIn),
-            proteinG: await newest(NutritionCsvImporter.Keys.proteinG),
-            carbsG: await newest(NutritionCsvImporter.Keys.carbsG),
-            fatG: await newest(NutritionCsvImporter.Keys.fatG))
+            kcal: todays(NutritionCsvImporter.Keys.caloriesIn),
+            proteinG: todays(NutritionCsvImporter.Keys.proteinG),
+            carbsG: todays(NutritionCsvImporter.Keys.carbsG),
+            fatG: todays(NutritionCsvImporter.Keys.fatG))
         loaded = true
     }
 }
@@ -133,6 +156,8 @@ let HealthKitNutritionSourceId = "apple-health-nutrition"
 private struct MacroColumn: View {
     let icon: String
     let grams: Double?
+    /// Whether anything at all was logged today: an absent macro is then "0g", otherwise "—".
+    let logged: Bool
     /// A rough daily target, only ever used to decide how much of the dotted bar is lit. Never shown as
     /// a number, because it is a rule of thumb and printing it would dress one up as a prescription.
     let target: Double
@@ -147,7 +172,7 @@ private struct MacroColumn: View {
                 Image(systemName: icon)
                     .font(.system(size: 10, weight: .semibold))
                     .foregroundStyle(lit ? tint : StrandPalette.textTertiary)
-                Text(grams.map { "\(Int($0.rounded()))g" } ?? "0g")
+                Text(grams.map { "\(Int($0.rounded()))g" } ?? (logged ? "0g" : TelosType.absent))
                     .font(StrandFont.captionNumber)
                     .foregroundStyle(lit ? StrandPalette.textPrimary : StrandPalette.textTertiary)
                     .lineLimit(1)
@@ -156,7 +181,9 @@ private struct MacroColumn: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(Text("\(label): \(Int((grams ?? 0).rounded())) grams"))
+        .accessibilityLabel(logged || grams != nil
+                            ? Text("\(label): \(Int((grams ?? 0).rounded())) grams")
+                            : Text("\(label): nothing logged"))
     }
 }
 

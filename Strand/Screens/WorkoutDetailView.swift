@@ -431,6 +431,9 @@ struct WorkoutDetailView: View {
                         dateFormat: { Self.tooltipTime.string(from: $0) },
                         accessibilityLabel: String(localized: "Heart rate during \(WorkoutSource.displaySport(row.sport))")
                     )
+                    // Tap: the session's trace by clock time, scrubbable.
+                    .chartDetail(title: "HEART RATE", unit: "bpm", tint: StrandPalette.effortColor,
+                                 scale: .intraday, series: hrPoints.map { ChartSeriesPoint($0) })
                 } footer: {
                     ChartFooter([
                         ("Avg", row.avgHr.map { String(localized: "\($0) bpm") } ?? TelosType.absent),

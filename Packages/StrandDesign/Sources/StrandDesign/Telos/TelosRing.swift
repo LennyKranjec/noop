@@ -22,6 +22,19 @@ import SwiftUI
 // changes (never on appear — §7.4), and instantly under Reduce Motion. Idle cost: zero.
 // Watch-safe (plain shapes), so widgets and the watch can use it.
 
+/// How a ring's arc is drawn (owner, 2026-12: "I like bars to have different designs" — Charge, Effort and Rest
+/// each get their own).
+public enum TelosRingStyle: Equatable, Sendable {
+    /// One crisp arc in the metric hue.
+    case solid
+    /// The track and the arc cut into `count` equal pips, like the sleep-stage share bars.
+    case segmented(Int)
+    /// Fine ticks all round, dense and thin.
+    case ticks
+    /// The arc deepens from a pale start to the full hue at its tip.
+    case gradient
+}
+
 public enum TelosRingMath {
 
     /// The most concentric laps drawn before the lap label takes over.
@@ -194,6 +207,7 @@ public struct TelosRing: View {
     private let showsValue: Bool
     private let animatesChanges: Bool
     private let axLabel: Text?
+    private let style: TelosRingStyle
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ObservedObject private var motion = NoopMotionState.shared
@@ -230,7 +244,8 @@ public struct TelosRing: View {
                 isCarried: Bool = false,
                 showsValue: Bool = true,
                 animatesChanges: Bool = true,
-                accessibilityLabel: Text? = nil) {
+                accessibilityLabel: Text? = nil,
+                style: TelosRingStyle = .solid) {
         self.value = value.flatMap { $0.isFinite ? $0 : nil }
         self.scale = scale
         self.color = color
@@ -246,6 +261,23 @@ public struct TelosRing: View {
         self.showsValue = showsValue
         self.animatesChanges = animatesChanges
         self.axLabel = accessibilityLabel
+        self.style = style
+    }
+
+    /// The dash pattern that cuts the ring into pips or ticks, nil for an unbroken stroke.
+    private var styleDash: [CGFloat]? {
+        let r = TelosRingMath.radius(forLap: 0, diameter: diameter, lineWidth: lineWidth)
+        let circumference = 2 * CGFloat.pi * max(r, 1)
+        switch style {
+        case .segmented(let count):
+            let n = CGFloat(max(count, 4))
+            let gap = max(2, lineWidth * 0.35)
+            return [max(circumference / n - gap, 1), gap]
+        case .ticks:
+            return [1.5, 2.5]
+        case .solid, .gradient:
+            return nil
+        }
     }
 
     private var targetLaps: Double? { TelosRingMath.laps(value: value, scale: scale) }
@@ -285,9 +317,11 @@ public struct TelosRing: View {
             return false
         }()
         let arcOpacity: Double = isCarried ? 0.5 : 1
+        let dash = styleDash
         let arcStyle = calibrating
             ? StrokeStyle(lineWidth: lineWidth, lineCap: .round, dash: [0.001, lineWidth * 1.9])
-            : StrokeStyle(lineWidth: lineWidth, lineCap: .round)
+            : (dash.map { StrokeStyle(lineWidth: lineWidth, lineCap: .butt, dash: $0) }
+               ?? StrokeStyle(lineWidth: lineWidth, lineCap: .round))
         ZStack {
             if targetLaps == nil {
                 // Absent: a dashed bare track — visibly "no reading", never a zero arc.
@@ -296,14 +330,27 @@ public struct TelosRing: View {
                             style: StrokeStyle(lineWidth: max(1, lineWidth * 0.35), dash: [2, 3]))
             } else {
                 TelosRingTrack(lineWidth: lineWidth)
-                    .stroke(color.opacity(TelosOpacity.fill), lineWidth: lineWidth)
+                    .stroke(color.opacity(TelosOpacity.fill),
+                            style: dash.map { StrokeStyle(lineWidth: lineWidth, lineCap: .butt, dash: $0) }
+                                ?? StrokeStyle(lineWidth: lineWidth))
                 ForEach(0..<drawnCount, id: \.self) { index in
                     let isLast = index == drawnCount - 1
                     // Completed earlier laps dim so the live lap reads on top.
                     let lapOpacity = (isLast ? 1.0 : 0.5) * arcOpacity
-                    // ONE crisp arc in the metric hue — no halo, no gradient sheen (decision 19).
-                    TelosLapArc(laps: laps, lapIndex: index, lineWidth: lineWidth)
-                        .stroke(color.opacity(lapOpacity), style: arcStyle)
+                    if style == .gradient && !calibrating {
+                        // Pale at the start, the full hue at the tip, over this lap's own sweep.
+                        let sweep = max(0.02, min(1, laps - Double(index)))
+                        TelosLapArc(laps: laps, lapIndex: index, lineWidth: lineWidth)
+                            .stroke(AngularGradient(gradient: Gradient(colors: [color.opacity(0.25 * lapOpacity),
+                                                                                color.opacity(lapOpacity)]),
+                                                    center: .center,
+                                                    startAngle: .degrees(-90),
+                                                    endAngle: .degrees(-90 + 360 * sweep)),
+                                    style: arcStyle)
+                    } else {
+                        TelosLapArc(laps: laps, lapIndex: index, lineWidth: lineWidth)
+                            .stroke(color.opacity(lapOpacity), style: arcStyle)
+                    }
                 }
                 if TelosRingMath.overflows(settledLaps) {
                     // The lap tick at 12 o'clock: the arc wrapped, it was not clipped.

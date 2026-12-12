@@ -388,6 +388,9 @@ struct XiaomiBandView: View {
             accent: values.isEmpty ? StrandPalette.textTertiary : accent,
             sparkline: values.count > 1 ? sparkValues(values) : nil,
             sparkColor: accent)
+            // Tap: the window behind the tile's sparkline, scrubbable.
+            .chartDetail(title: label, format: { unit.isEmpty ? fmt($0) : "\(fmt($0)) \(unit)" }, tint: accent,
+                         series: rows.compactMap { ChartSeriesPoint(dayKey: $0.day, value: $0.value) })
     }
 
     // MARK: - Chart card
@@ -419,6 +422,10 @@ struct XiaomiBandView: View {
                                showsArea: true, height: NoopMetrics.chartHeight, touchScrub: true,
                                valueFormat: fmt,
                                dateFormat: { TrendChart.dayKeyDateString($0) })   // UTC day-key points
+                        // Tap: the full window (undecimated), large, with range chips and low / mean / high.
+                        .chartDetail(title: title, format: fmt,
+                                     tint: StrandPalette.sample(stops: gradient.stops, at: 0.85),
+                                     series: rows.compactMap { ChartSeriesPoint(dayKey: $0.day, value: $0.value) })
                 } else if let only = vals.last {
                     singlePoint(only, fmt: fmt, accent: StrandPalette.sample(stops: gradient.stops, at: 0.85))
                 } else {

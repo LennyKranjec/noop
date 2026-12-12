@@ -52,6 +52,7 @@ struct DreamJournalView: View {
             }
             .padding(TelosSpace.pageGutter)
         }
+        .tabBarClearance()   // ends above the floating tab bar
         .background(TelosColor.canvas)
         .navigationTitle("Dream Journal")
         .sheet(item: $editing) { entry in

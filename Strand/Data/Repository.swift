@@ -820,6 +820,41 @@ final class Repository: ObservableObject {
                                                 deviceId: Self.manualWeightSource)
     }
 
+    /// Body weight by day: the morning weigh-in merged with Apple Health, the weigh-in winning a day both
+    /// carry. Oldest first. The same read the weight catalog metric gets (`exploreSeries`).
+    func weightByDay(days: Int = 400) async -> [(day: String, value: Double)] {
+        await exploreSeries(key: "weight", source: Self.appleHealthSource, days: days)
+    }
+
+    /// The health store's live macro read. Spelled here because `HealthKitBridge` is iOS-only; it MUST
+    /// match `HealthKitBridge.nutritionSourceId`.
+    static let healthNutritionSource = "apple-health-nutrition"
+    /// A food-tracker CSV import's source (`NutritionCsvImporter.sourceId`).
+    static let nutritionCsvSource = "nutrition-csv"
+    static let nutritionKeys: Set<String> = ["calories_in", "protein_g", "carbs_g", "fat_g"]
+
+    /// A second source folded into a catalog metric's own: the morning weigh-in into Apple Health's weight
+    /// (the weigh-in wins its day), the health store's live macros into the nutrition CSV (the CSV wins
+    /// its day, as on the Today tile). Nil for every other metric, which stays single-source.
+    static func foldedSource(key: String, source: String) -> (source: String, wins: Bool)? {
+        if key == "weight", source == appleHealthSource { return (manualWeightSource, true) }
+        if source == nutritionCsvSource, nutritionKeys.contains(key) { return (healthNutritionSource, false) }
+        return nil
+    }
+
+    /// Two day-keyed series as one row per day, oldest first; `winner` keeps a day both carry. Pure.
+    static func mergeByDay(winner: [(day: String, value: Double)],
+                           filler: [(day: String, value: Double)]) -> [(day: String, value: Double)] {
+        var byDay: [String: Double] = [:]
+        for p in filler where p.value.isFinite { byDay[String(p.day.prefix(10))] = p.value }
+        for p in winner where p.value.isFinite { byDay[String(p.day.prefix(10))] = p.value }
+        var out: [(day: String, value: Double)] = []
+        for day in byDay.keys.sorted() {
+            if let v = byDay[day] { out.append((day: day, value: v)) }
+        }
+        return out
+    }
+
     /// Bank Learn's study minutes for `day`: one `study_min` point under the `noop-study` source (a second
     /// write that day replaces the first). The caller passes the day's total RE-DERIVED from its stored
     /// sessions (`StudySessionLog`), so a re-save never doubles a day.
@@ -3003,7 +3038,8 @@ final class Repository: ObservableObject {
     ///    that have a declared 1:1 mapping);
     ///  • Apple-preferred → [Apple] (+ computed strap ONLY for steps/active_kcal, which the strap
     ///    estimates and Apple may not carry);
-    ///  • any other source → itself only (nutrition/mood are single-source by design).
+    ///  • nutrition CSV macros → [CSV, the health store's live read]; Apple weight → the weigh-in first;
+    ///  • any other source → itself only (mood is single-source by design).
     static func sourceCandidates(forKey key: String, preferredSource: String,
                                  actualWhoopSource: String) -> [MetricSourceCandidate] {
         let computedSource = actualWhoopSource + "-noop"
@@ -3036,6 +3072,8 @@ final class Repository: ObservableObject {
         }
         if preferredSource == appleHealthSource {
             var candidates = [MetricSourceCandidate(source: appleHealthSource, key: key)]
+            // The morning weigh-in wins its day over Apple Health's weight (`foldedSource`).
+            if key == "weight" { candidates.insert(MetricSourceCandidate(source: manualWeightSource, key: key), at: 0) }
             // Health Connect is an Apple-equivalent body-metric source (Android only , harmless no-op on
             // iOS/Mac, which never write a "health-connect" series). Kept here so the resolver is
             // byte-identical to Android's, where it makes a Health-Connect-only weight history resolve in
@@ -3045,6 +3083,11 @@ final class Repository: ObservableObject {
                 candidates.append(MetricSourceCandidate(source: computedSource, key: key))
             }
             return uniqued(candidates)
+        }
+        // The nutrition CSV's macros, then the health store's live read for the days it lacks.
+        if preferredSource == nutritionCsvSource, nutritionKeys.contains(key) {
+            return [MetricSourceCandidate(source: nutritionCsvSource, key: key),
+                    MetricSourceCandidate(source: healthNutritionSource, key: key)]
         }
         return [MetricSourceCandidate(source: preferredSource, key: key)]
     }
@@ -3090,6 +3133,13 @@ final class Repository: ObservableObject {
     /// path honours it.
     func exploreSeries(key: String, source: String, days: Int = 4000, fullHistory: Bool = false) async -> [(day: String, value: Double)] {
         guard source == "my-whoop" else {
+            // The morning weigh-in and the health store's live macros fold into their catalog metric.
+            if let fold = Self.foldedSource(key: key, source: source) {
+                let own = await series(key: key, source: source, days: days, fullHistory: fullHistory)
+                let other = await series(key: key, source: fold.source, days: days, fullHistory: fullHistory)
+                return fold.wins ? Self.mergeByDay(winner: other, filler: own)
+                                 : Self.mergeByDay(winner: own, filler: other)
+            }
             return Self.oneSkinTempScale(key: key, await series(key: key, source: source, days: days, fullHistory: fullHistory))
         }
         guard let store = await ensureStore() else { return [] }
@@ -3289,6 +3339,14 @@ final class Repository: ObservableObject {
                 }
             } else {
                 keys.formUnion((try? await store.metricKeys(deviceId: source)) ?? [])
+                // The sources `exploreSeries` folds in (`foldedSource`): the weigh-in, the health store's macros.
+                if source == Self.appleHealthSource {
+                    let manual = (try? await store.metricKeys(deviceId: Self.manualWeightSource)) ?? []
+                    keys.formUnion(manual.filter { $0 == "weight" })
+                } else if source == Self.nutritionCsvSource {
+                    let live = (try? await store.metricKeys(deviceId: Self.healthNutritionSource)) ?? []
+                    keys.formUnion(live.filter { Self.nutritionKeys.contains($0) })
+                }
             }
             keysBySource[source] = keys
         }

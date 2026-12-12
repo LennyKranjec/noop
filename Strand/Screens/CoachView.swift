@@ -1,6 +1,6 @@
 import SwiftUI
 import Combine
-import MarkdownUI
+import UserNotifications
 import StrandDesign
 
 /// Coach, the one feature in NOOP that talks to the network.
@@ -680,7 +680,12 @@ private struct CoachScreen: View, Equatable {
 
     /// What the floating title row takes: the 44 pt buttons plus the padding around them. The transcript
     /// insets by exactly this, so the first message starts clear of the title instead of under it.
-    private var coachTitleOverlayHeight: CGFloat { TelosSpace.hitTarget + TelosSpace.xs + TelosSpace.m }
+    private var coachTitleOverlayHeight: CGFloat {
+        TelosSpace.hitTarget + Self.levelUpRowHeight + TelosSpace.xs + TelosSpace.m
+    }
+
+    /// The Level-up button's row under "+".
+    private static let levelUpRowHeight: CGFloat = 30
 
     /// The full-screen chat, lifted clear of the keyboard.
     ///
@@ -707,7 +712,7 @@ private struct CoachScreen: View, Equatable {
         ZStack(alignment: .top) {
             TelosColor.canvas.ignoresSafeArea()
 
-            CoachTranscriptList(coach: coach, sending: chrome.sending, onSave: saveAdvice)
+            CoachTranscriptList(coach: coach, repo: repo, sending: chrome.sending, onSave: saveAdvice)
                 // PUTTING THE KEYBOARD AWAY. On a phone the keyboard covers most of the reply, and the
                 // composer's own Send is the only thing that used to dismiss it — so reading an answer
                 // meant sending something first. Dragging the transcript now lowers it, and the dock
@@ -726,7 +731,9 @@ private struct CoachScreen: View, Equatable {
     /// Title and the header buttons, over a fade to the canvas so text scrolling under it does not collide.
     /// The fade is one static gradient (no material, no blur).
     private var titleOverlay: some View {
-        HStack(alignment: .center, spacing: TelosSpace.xxs) {
+        // TOP-aligned, so the Level-up button can hang under "+" without moving the title or the other
+        // buttons; the title keeps the buttons' height so it still reads centred against them.
+        HStack(alignment: .top, spacing: TelosSpace.xxs) {
             // Title only. A subtitle explains the screen to somebody who has already opened it, on
             // every visit, and takes a line the conversation wants.
             Text("System")
@@ -734,6 +741,7 @@ private struct CoachScreen: View, Equatable {
                 .foregroundStyle(TelosColor.textPrimary)
                 .lineLimit(1)
                 .minimumScaleFactor(0.7)
+                .frame(height: TelosSpace.hitTarget)
             Spacer(minLength: TelosSpace.s)
             // HABITS AND GOALS, one tap from the coach that plans toward them (decisions 3 and 14).
             Menu {
@@ -762,9 +770,12 @@ private struct CoachScreen: View, Equatable {
             // data, and asking every time made starting a fresh thread a two-tap decision. The
             // destructive-sounding "Clear conversation" in the settings sheet keeps its dialog, because
             // that one is phrased as a deletion and is reached deliberately.
-            coachHeaderButton("plus", "New chat") {
-                TelosHaptics.play(.tap)
-                coach.clearConversation()
+            VStack(spacing: 0) {
+                coachHeaderButton("plus", "New chat") {
+                    TelosHaptics.play(.tap)
+                    coach.clearConversation()
+                }
+                levelUpButton
             }
         }
         .padding(.leading, TelosSpace.l)
@@ -776,6 +787,27 @@ private struct CoachScreen: View, Equatable {
                 colors: [TelosColor.canvas, TelosColor.canvas.opacity(0.92), TelosColor.canvas.opacity(0)],
                 startPoint: .top, endPoint: .bottom)
         )
+    }
+
+    /// LEVEL-UP: a new chat and one prepared question — the single biggest lever on the Level — sent over a
+    /// dossier built for it (`AICoachEngine.sendLevelUp`, `CoachLevelUp`). The app's one gold, small, under "+".
+    private var levelUpButton: some View {
+        Button {
+            TelosHaptics.play(.select)
+            composerFocused = false
+            let engine = coach
+            Task { await engine.sendLevelUp() }
+        } label: {
+            Image(systemName: "arrow.up.circle.fill")
+                .font(TelosType.glyphControl)
+                .foregroundStyle(TelosColor.bestGold)
+                .frame(width: 34, height: Self.levelUpRowHeight)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(TelosPressButtonStyle())
+        .disabled(chrome.sending)
+        .opacity(chrome.sending ? TelosOpacity.disabled : 1)
+        .accessibilityLabel(Text("Level-up"))
     }
 
     /// The composer, the chips above it, and the things that only appear when they have something to
@@ -1161,13 +1193,16 @@ private struct CoachTokenEstimate: View {
 /// `messages` publisher; each bubble observes its own text. A streamed chunk re-renders one bubble.
 private struct CoachTranscriptList: View {
     let coach: AICoachEngine
+    /// Handed down, never observed: only an inline chart reads it, once per message.
+    let repo: Repository
     let sending: Bool
     let onSave: (String) -> Void
 
     @StateObject private var model: CoachTranscriptModel
 
-    init(coach: AICoachEngine, sending: Bool, onSave: @escaping (String) -> Void) {
+    init(coach: AICoachEngine, repo: Repository, sending: Bool, onSave: @escaping (String) -> Void) {
         self.coach = coach
+        self.repo = repo
         self.sending = sending
         self.onSave = onSave
         _model = StateObject(wrappedValue: CoachTranscriptModel(messages: coach.messages))
@@ -1185,7 +1220,10 @@ private struct CoachTranscriptList: View {
                         // `maxStoredMessages` cap the transcript is already bounded, this keeps render cost flat.
                         LazyVStack(alignment: .leading, spacing: TelosSpace.l) {
                             ForEach(model.rows) { row in
-                                CoachMessageRow(role: row.role, box: model.box(for: row.id), onSave: onSave)
+                                // Only the newest reply streams; every other row is a finished value.
+                                CoachMessageRow(id: row.id, role: row.role, box: model.box(for: row.id),
+                                                streaming: sending && row.id == model.rows.last?.id,
+                                                repo: repo, onSave: onSave)
                                     .id(row.id)
                             }
                             if sending {
@@ -1254,8 +1292,11 @@ private struct CoachTranscriptList: View {
 
 /// One message. Observes ONLY its own text box, so a streamed chunk re-renders this leaf and no other.
 private struct CoachMessageRow: View {
+    let id: UUID
     let role: ChatMessage.Role
     @ObservedObject var box: CoachMessageBox
+    let streaming: Bool
+    let repo: Repository
     let onSave: (String) -> Void
 
     var body: some View {
@@ -1266,7 +1307,8 @@ private struct CoachMessageRow: View {
             // EQUATABLE, SO A KEYSTROKE DOES NOT RE-RENDER THE CONVERSATION: a reply whose text has not
             // changed skips its body. Memory commands are hidden while a reply is still streaming; they
             // are stripped for good when it finishes (see `CoachMemory.apply`).
-            AssistantBubble(text: CoachMemory.hidingCommands(box.text), onSave: onSave)
+            AssistantBubble(id: id, text: CoachMemory.hidingCommands(box.text), streaming: streaming,
+                            repo: repo, onSave: onSave)
                 .equatable()
         }
     }
@@ -1296,45 +1338,262 @@ private struct UserBubble: View {
     }
 }
 
-/// One assistant reply: plain text, full width on the canvas, no rail and no bubble (owner: simpler). Markdown in the
-/// V2 theme. `Equatable` on its text so an unchanged reply is never re-laid-out.
+/// One assistant reply: plain text, full width on the canvas, no rail and no bubble (owner: simpler).
+///
+/// PARSED ONCE, DRAWN AS A FEW TEXTS. The reply is parsed into blocks by `CoachReplyCache` (keyed by message
+/// id + text, so a row the lazy stack rebuilds on scroll does not parse again) and each block is one `Text`
+/// or one small chart. No Markdown view tree, no text-selection layer, no forced `fixedSize` measuring:
+/// those were what made scrolling past finished replies stutter. `Equatable` on id, text and streaming.
 private struct AssistantBubble: View, Equatable {
+    let id: UUID
     let text: String
+    let streaming: Bool
+    let repo: Repository
     let onSave: (String) -> Void
 
-    static func == (lhs: Self, rhs: Self) -> Bool { lhs.text == rhs.text }
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.id == rhs.id && lhs.text == rhs.text && lhs.streaming == rhs.streaming
+    }
 
     var body: some View {
-        // LLM replies arrive as Markdown (bold, lists, headings, tables), rendered with the V2 theme.
-        // K8: context menu (long-press / right-click) with Copy, Share, and Save actions.
-        Markdown(text)
-            .markdownTheme(.strand)
-            .textSelection(.enabled)
-            .fixedSize(horizontal: false, vertical: true)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            // K8: Copy / Share / Save context menu on assistant replies.
-            .contextMenu {
-                Button {
-                    #if os(macOS)
-                    NSPasteboard.general.clearContents()
-                    NSPasteboard.general.setString(text, forType: .string)
-                    #else
-                    UIPasteboard.general.string = text
-                    #endif
-                } label: {
-                    Label("Copy", systemImage: "doc.on.doc")
-                }
-                ShareLink(item: text) {
-                    Label("Share", systemImage: "square.and.arrow.up")
-                }
-                Button {
-                    onSave(text)
-                } label: {
-                    Label("Save to Journal", systemImage: "square.and.pencil")
-                }
+        let reply = CoachReplyCache.shared.reply(id: id, text: text, streaming: streaming)
+        return VStack(alignment: .leading, spacing: 0) {
+            ForEach(0..<reply.blocks.count, id: \.self) { i in
+                CoachReplyBlockView(block: reply.blocks[i], messageId: id, repo: repo)
+                    .padding(.top, i == 0 ? 0 : Self.gap(before: reply.blocks[i], after: reply.blocks[i - 1]))
             }
-            .accessibilityElement(children: .combine)
-            .accessibilityLabel("Coach said: \(text)")
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        // K8: Copy / Share / Save context menu on assistant replies (chart tokens left out).
+        .contextMenu {
+            Button {
+                #if os(macOS)
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(reply.plain, forType: .string)
+                #else
+                UIPasteboard.general.string = reply.plain
+                #endif
+            } label: {
+                Label("Copy", systemImage: "doc.on.doc")
+            }
+            ShareLink(item: reply.plain) {
+                Label("Share", systemImage: "square.and.arrow.up")
+            }
+            Button {
+                onSave(reply.plain)
+            } label: {
+                Label("Save to Journal", systemImage: "square.and.pencil")
+            }
+        }
+    }
+
+    /// Paragraph spacing: list items sit close, a heading gets air above it, everything else a paragraph gap.
+    private static func gap(before block: CoachReplyBlock, after previous: CoachReplyBlock) -> CGFloat {
+        switch (previous, block) {
+        case (.bullet, .bullet): return TelosSpace.xs + 2
+        case (_, .heading): return TelosSpace.l
+        case (.heading, _), (.note, _): return TelosSpace.xs
+        default: return TelosSpace.m
+        }
+    }
+}
+
+/// One block of a reply, in the app's type: body text with comfortable leading, quiet headings, bullets
+/// with a hanging indent, and the inline chart. Links in the text are tappable (accent tint).
+private struct CoachReplyBlockView: View {
+    let block: CoachReplyBlock
+    let messageId: UUID
+    let repo: Repository
+
+    var body: some View {
+        switch block {
+        case .paragraph(let text):
+            Text(text)
+                .font(TelosType.body)
+                .foregroundStyle(TelosColor.textPrimary)
+                .lineSpacing(4)
+                .tint(StrandPalette.accent)
+        case .heading(let text):
+            Text(text)
+                .font(TelosType.subhead.weight(.semibold))
+                .foregroundStyle(TelosColor.textSecondary)
+        case .bullet(let marker, let text, let level):
+            HStack(alignment: .firstTextBaseline, spacing: TelosSpace.xs) {
+                Text(verbatim: marker)
+                    .font(marker == "•" ? TelosType.body : TelosType.body.monospacedDigit())
+                    .foregroundStyle(TelosColor.textTertiary)
+                    .frame(minWidth: 16, alignment: .leading)
+                Text(text)
+                    .font(TelosType.body)
+                    .foregroundStyle(TelosColor.textPrimary)
+                    .lineSpacing(4)
+                    .tint(StrandPalette.accent)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .padding(.leading, CGFloat(level) * TelosSpace.l)
+        case .note(let text):
+            Text(text)
+                .font(TelosType.footnote.weight(.semibold))
+                .foregroundStyle(TelosColor.textTertiary)
+        case .quote(let text):
+            // Indented and secondary; deliberately no bar on the left edge.
+            Text(text)
+                .font(TelosType.body)
+                .foregroundStyle(TelosColor.textSecondary)
+                .lineSpacing(4)
+                .padding(.leading, TelosSpace.l)
+        case .code(let code):
+            Text(verbatim: code)
+                .font(.system(.footnote, design: .monospaced))
+                .foregroundStyle(TelosColor.textPrimary)
+                .padding(TelosSpace.s)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(TelosColor.surfaceInset,
+                            in: RoundedRectangle(cornerRadius: TelosRadius.plate, style: .continuous))
+        case .chart(let token):
+            CoachInlineChart(token: token, messageId: messageId, repo: repo)
+        case .chip(let text):
+            // What the app did with a reminder the coach asked for (`CoachReminderStore.apply`).
+            HStack(spacing: TelosSpace.xs) {
+                Image(systemName: "bell.fill")
+                    .font(TelosType.glyphDelta)
+                    .foregroundStyle(TelosColor.bestGold)
+                    .accessibilityHidden(true)
+                Text(verbatim: text)
+                    .font(TelosType.footnote)
+                    .foregroundStyle(TelosColor.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(.horizontal, TelosSpace.m)
+            .padding(.vertical, TelosSpace.xs + 2)
+            .background(TelosColor.surfaceInset, in: Capsule(style: .continuous))
+        }
+    }
+}
+
+/// A small chart the coach placed in its reply (`[[chart:hrv:30]]`): the wearer's OWN stored series over
+/// the window, its title and unit, the newest value and its date. Tap opens the scrubbable detail sheet.
+///
+/// The series is read once per message and token (`CoachChartCache`) and the row's first draw takes it
+/// from there, so a reply scrolling back into view does not read or jump. Nothing to draw → nothing shown.
+private struct CoachInlineChart: View {
+    let token: CoachChartToken
+    let messageId: UUID
+    let repo: Repository
+
+    @State private var load: CoachChartLoad
+
+    static let height: CGFloat = 84
+
+    init(token: CoachChartToken, messageId: UUID, repo: Repository) {
+        self.token = token
+        self.messageId = messageId
+        self.repo = repo
+        _load = State(initialValue: CoachChartCache.shared.state(messageId: messageId, token: token))
+    }
+
+    var body: some View {
+        Group {
+            switch load {
+            case .pending:
+                RoundedRectangle(cornerRadius: TelosRadius.control, style: .continuous)
+                    .fill(TelosColor.surfaceInset)
+                    .frame(height: Self.height)
+                    .task(id: token) {
+                        let result = await CoachChartCache.shared.load(messageId: messageId, token: token, repo: repo)
+                        if result != load { load = result }
+                    }
+            case .empty:
+                EmptyView()
+            case .ready(let series):
+                card(series)
+            }
+        }
+    }
+
+    private func card(_ series: CoachChartSeries) -> some View {
+        let metric = token.metric
+        let last = series.last
+        let value = Self.number(last.value, decimals: metric.decimals)
+        let date = last.date.formatted(.dateTime.day().month(.abbreviated).locale(AppLanguage.activeLocale))
+        let unit = series.unit
+        return VStack(alignment: .leading, spacing: TelosSpace.xs) {
+            HStack(alignment: .firstTextBaseline, spacing: TelosSpace.xs) {
+                Text(verbatim: metric.title)
+                    .font(TelosType.footnote.weight(.semibold))
+                    .foregroundStyle(TelosColor.textSecondary)
+                    .lineLimit(1)
+                if !unit.isEmpty {
+                    Text(verbatim: unit)
+                        .font(TelosType.caption)
+                        .foregroundStyle(TelosColor.textTertiary)
+                }
+                Spacer(minLength: TelosSpace.s)
+                Text(verbatim: value)
+                    .font(TelosType.subhead.weight(.semibold).monospacedDigit())
+                    .foregroundStyle(TelosColor.textPrimary)
+                Text(verbatim: date)
+                    .font(TelosType.caption)
+                    .foregroundStyle(TelosColor.textTertiary)
+                    .lineLimit(1)
+            }
+            // Clear of the detail sheet's corner glyph.
+            .padding(.trailing, TelosSpace.s)
+            ZStack {
+                CoachSparkline(xs: series.xs, ys: series.ys)
+                    .stroke(StrandPalette.accent,
+                            style: StrokeStyle(lineWidth: TelosStroke.data, lineCap: .round, lineJoin: .round))
+                CoachSparkDot(x: series.xs.last ?? 1, y: series.ys.last ?? 0.5)
+                    .fill(StrandPalette.accent)
+            }
+            .frame(maxHeight: .infinity)
+        }
+        .padding(.horizontal, TelosSpace.m)
+        .padding(.vertical, TelosSpace.s)
+        .frame(height: Self.height)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(TelosColor.surfaceInset,
+                    in: RoundedRectangle(cornerRadius: TelosRadius.control, style: .continuous))
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Text(verbatim: "\(metric.title), \(value) \(unit), \(date)"))
+        // Tap: the shared scrubbable detail sheet (Screens/Charts), over the same points.
+        .chartDetail(title: Text(verbatim: metric.title), unit: unit, decimals: metric.decimals,
+                     tint: StrandPalette.accent,
+                     series: series.points.map { ChartSeriesPoint(date: $0.date, value: $0.value) })
+    }
+
+    private static func number(_ v: Double, decimals: Int) -> String {
+        v.formatted(.number.precision(.fractionLength(decimals)).locale(AppLanguage.activeLocale))
+    }
+}
+
+/// The chart's line through points already placed on a 0…1 square (`CoachChartSeries.xs` / `.ys`).
+private struct CoachSparkline: Shape {
+    let xs: [Double]
+    let ys: [Double]
+
+    func path(in rect: CGRect) -> Path {
+        var path = Path()
+        let inset: CGFloat = 3
+        let r = rect.insetBy(dx: inset, dy: inset)
+        for i in 0..<min(xs.count, ys.count) {
+            let p = CGPoint(x: r.minX + CGFloat(xs[i]) * r.width, y: r.maxY - CGFloat(ys[i]) * r.height)
+            if i == 0 { path.move(to: p) } else { path.addLine(to: p) }
+        }
+        return path
+    }
+}
+
+/// The newest point, as a dot on the line's end.
+private struct CoachSparkDot: Shape {
+    let x: Double
+    let y: Double
+
+    func path(in rect: CGRect) -> Path {
+        let inset: CGFloat = 3
+        let r = rect.insetBy(dx: inset, dy: inset)
+        let c = CGPoint(x: r.minX + CGFloat(x) * r.width, y: r.maxY - CGFloat(y) * r.height)
+        return Path(ellipseIn: CGRect(x: c.x - 3, y: c.y - 3, width: 6, height: 6))
     }
 }
 
@@ -1778,9 +2037,9 @@ private struct CoachMenuSheet: View {
                     consentBar
                     // v5: a SECOND opt-in, only meaningful once data access is on.
                     if coach.dataConsent { onDeviceSignalsBar }
-                    if coach.dataConsent && coach.provider == .gemini { multimodalChartBar }
                     systemPromptBar
                     morningBriefBar
+                    remindersLink
                     CoachMemoryPanel()
                     CoachPrivacyFootnote(provider: coach.provider)
                 }
@@ -1892,19 +2151,6 @@ private struct CoachMenuSheet: View {
             isOn: $coach.includeOnDeviceSignals)
     }
 
-    /// K11: Third opt-in — send a chart image alongside the text when using Gemini's multimodal
-    /// API. Only shown when the provider is Gemini. OFF by default.
-    private var multimodalChartBar: some View {
-        CoachToggleCard(
-            icon: coach.multimodalChartEnabled ? "photo.badge.checkmark" : "photo",
-            title: "Send chart image to Gemini",
-            detail: coach.multimodalChartEnabled
-                ? "On: a chart snapshot of your trends is sent with each question. Gemini can analyze the visual."
-                : "Off: only text is sent. Enable to let Gemini see your charts.",
-            accessibilityLabel: "Send chart image to Gemini",
-            isOn: $coach.multimodalChartEnabled)
-    }
-
     /// Editable system prompt, the instructions that frame the coach. Collapsed by default; expanding
     /// reveals a TextEditor bound to the engine (edits persist to UserDefaults and take effect on the
     /// next message) plus a Reset-to-default control.
@@ -1952,6 +2198,41 @@ private struct CoachMenuSheet: View {
                 }
             }
         }
+    }
+
+    /// The reminders the coach set from the chat (and any the wearer keeps), one tap away.
+    private var remindersLink: some View {
+        NavigationLink {
+            CoachRemindersView()
+        } label: {
+            StrandCard(padding: TelosSpace.m) {
+                HStack(spacing: TelosSpace.m) {
+                    Image(systemName: "bell")
+                        .font(TelosType.glyphRow)
+                        .foregroundStyle(TelosColor.bestGold)
+                        .frame(width: 28, height: 28)
+                        .background(TelosColor.surfaceInset,
+                                    in: RoundedRectangle(cornerRadius: TelosRadius.plate, style: .continuous))
+                        .accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: TelosSpace.xxs) {
+                        Text("Reminders")
+                            .font(TelosType.subhead.weight(.semibold))
+                            .foregroundStyle(TelosColor.textPrimary)
+                        Text("Ask the coach in the chat to remind you of something; it appears here.")
+                            .font(TelosType.footnote)
+                            .foregroundStyle(TelosColor.textTertiary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    Spacer(minLength: TelosSpace.s)
+                    Image(systemName: "chevron.right")
+                        .font(TelosType.glyphChevron)
+                        .foregroundStyle(TelosColor.textTertiary)
+                        .accessibilityHidden(true)
+                }
+                .contentShape(Rectangle())
+            }
+        }
+        .buttonStyle(.plain)
     }
 
     /// K5: the scheduled morning-brief notification settings — enable toggle, time-of-day picker, and an
@@ -2050,6 +2331,97 @@ private struct CoachMenuSheet: View {
                 coach.appendGeneratedBrief(text)
             } else {
                 briefStatus = "Couldn't generate a brief right now — check your key and data access."
+            }
+        }
+    }
+}
+
+// MARK: - Reminders
+
+/// Every reminder, with what the OS will actually deliver and a way to delete each (or all).
+private struct CoachRemindersView: View {
+    @ObservedObject private var store = CoachReminderStore.shared
+    @State private var status: UNAuthorizationStatus?
+    @State private var confirmClear = false
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: TelosSpace.m) {
+                permissionCard
+                if store.items.isEmpty {
+                    Text("No reminders yet. Ask the coach, for example: “Remind me at 22:00 every day to wind down.”")
+                        .font(TelosType.subhead)
+                        .foregroundStyle(TelosColor.textTertiary)
+                        .fixedSize(horizontal: false, vertical: true)
+                } else {
+                    StrandCard(padding: TelosSpace.m) {
+                        VStack(alignment: .leading, spacing: TelosSpace.s) {
+                            ForEach(store.items) { item in
+                                HStack(alignment: .firstTextBaseline, spacing: TelosSpace.m) {
+                                    VStack(alignment: .leading, spacing: TelosSpace.xxs) {
+                                        Text(verbatim: "\(item.timeLabel) · \(item.repeatLabel)")
+                                            .font(TelosType.subhead.weight(.semibold).monospacedDigit())
+                                            .foregroundStyle(TelosColor.textPrimary)
+                                        Text(verbatim: item.context)
+                                            .font(TelosType.footnote)
+                                            .foregroundStyle(TelosColor.textSecondary)
+                                            .fixedSize(horizontal: false, vertical: true)
+                                    }
+                                    Spacer(minLength: TelosSpace.s)
+                                    Button {
+                                        store.remove(id: item.id)
+                                    } label: {
+                                        Image(systemName: "xmark.circle.fill")
+                                            .foregroundStyle(TelosColor.textTertiary)
+                                            .frame(width: TelosSpace.hitTarget, height: TelosSpace.hitTarget)
+                                            .contentShape(Rectangle())
+                                    }
+                                    .buttonStyle(.plain)
+                                    .accessibilityLabel("Delete reminder")
+                                }
+                            }
+                        }
+                    }
+                    Button("Delete all reminders", role: .destructive) { confirmClear = true }
+                        .font(TelosType.footnote)
+                        .frame(minHeight: TelosSpace.hitTarget)
+                }
+            }
+            .padding(TelosSpace.l)
+        }
+        .background(TelosColor.canvas.ignoresSafeArea())
+        .navigationTitle("Reminders")
+        .task { status = await NotificationPermission.status() }
+        .confirmationDialog("Delete all reminders?", isPresented: $confirmClear, titleVisibility: .visible) {
+            Button("Delete all", role: .destructive) { store.clear() }
+            Button("Cancel", role: .cancel) {}
+        }
+    }
+
+    /// What the OS says, read rather than assumed, with the one action that can change it.
+    @ViewBuilder
+    private var permissionCard: some View {
+        if let status, !NotificationPermission.delivers(status) {
+            StrandCard(padding: TelosSpace.m) {
+                VStack(alignment: .leading, spacing: TelosSpace.s) {
+                    Text("Notifications are off, so reminders cannot appear.")
+                        .font(TelosType.subhead)
+                        .foregroundStyle(TelosColor.warning)
+                        .fixedSize(horizontal: false, vertical: true)
+                    if status == .notDetermined {
+                        NoopButton("Allow notifications", systemImage: "bell", kind: .secondary) {
+                            Task {
+                                let next = await NotificationPermission.requestFromUserAction()
+                                self.status = next
+                                if NotificationPermission.delivers(next) { store.rescheduleAll() }
+                            }
+                        }
+                    } else {
+                        NoopButton("Open Settings", systemImage: "gear", kind: .secondary) {
+                            NotificationPermission.openSettings()
+                        }
+                    }
+                }
             }
         }
     }

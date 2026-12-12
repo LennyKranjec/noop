@@ -13,9 +13,24 @@ final class GoalPathTests: XCTestCase {
 
     func testTheAxisRunsFromTheOldestValueToTheGoal() {
         let p = path(target: 70, date: "2027-02-08", now: 62)
-        XCTAssertEqual(p.points.map { Double($0.x) }, [-3, -2], "oldest first")
-        XCTAssertEqual(p.xRange.lowerBound, -3, accuracy: 1e-9)
+        // Today is this week's Monday; each weekly median sits in the middle of its week.
+        let mid = 3.0 / 7.0
+        XCTAssertEqual(p.points.map { Double($0.x) }, [-3 + mid, -2 + mid], "oldest first")
+        XCTAssertEqual(p.shift, mid, accuracy: 1e-9)
+        XCTAssertEqual(p.xRange.lowerBound, -3 + mid, accuracy: 1e-9)
         XCTAssertEqual(p.xRange.upperBound, 10, accuracy: 1e-9)
+    }
+
+    func testDailyValuesSitOnTheSameAxisCountedFromToday() {
+        let p = GoalPath(history: [WeeklyValue(weekStart: "2026-11-23", value: 60, readings: 7)],
+                         daily: [DatedValue(day: "2026-12-02", value: 64), DatedValue(day: "2026-11-23", value: 59),
+                                 DatedValue(day: "2026-12-05", value: 70), DatedValue(day: "2026-11-01", value: 40)],
+                         currentWeek: "2026-11-30", now: 64, target: 70, targetDate: "2027-01-04", today: "2026-12-02")
+        // Wednesday: this Monday is two days back, so a week's middle lies one day after its Monday minus two.
+        XCTAssertEqual(p.shift, (-2.0 + 3.0) / 7.0, accuracy: 1e-9)
+        // Today is 0, the first week's Monday is the earliest day kept; future and older days are dropped.
+        XCTAssertEqual(p.daily.map { Double($0.x) }, [-9.0 / 7.0, 0], "oldest first, from the first week's Monday")
+        XCTAssertEqual(p.daily.map { Double($0.y) }, [59, 64])
     }
 
     func testTheDistanceIsSignedAndAbsentWithoutAReading() {

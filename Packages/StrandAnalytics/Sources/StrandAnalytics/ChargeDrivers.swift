@@ -182,8 +182,10 @@ extension RecoveryScorer {
                                          respBaseline: respBaseline, sleepPerf: sleepPerf,
                                          skinTempDev: skinTempDev, hrvLnBaseline: hrvLnBaseline)),
             valueText: "\(Int(hrv.rounded())) ms",
-            baselineText: "\(Int(hrvBaseline.baseline.rounded())) ms baseline",
-            verdict: hrvVerdict(value: hrv, baseline: hrvBaseline.baseline,
+            // The SAME centre the points use. The ln centre is a geometric mean, below the ms mean, so
+            // a night between the two scored up while the text against the ms mean said "below".
+            baselineText: "\(Int(hrvNeutral.rounded())) ms baseline",
+            verdict: hrvVerdict(value: hrv, baseline: hrvNeutral,
                                 saturationDetected: hrvSaturationDetected)))
 
         // ── Resting HR (lower vs baseline supports recovery) ─────────────────────

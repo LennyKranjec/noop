@@ -23,8 +23,9 @@ struct MindfulnessView: View {
             subtitle: "Sit, and what the sitting does to the rest of it"
         ) {
             VStack(alignment: .leading, spacing: TelosSpace.cardGap) {
-                // Learn, the study timer: one cheap row into its own screen (`LearnEntryTile`).
-                LearnEntryTile()
+                // Learn, the study timer: one cheap row into its own screen (`LearnEntryTile`). Hidden
+                // while `LearnFeature.enabled` is false.
+                if LearnFeature.enabled { LearnEntryTile() }
                 // The meditation card (PROGRESS) carries the whole practice history (decision 12): the era's
                 // calendar, streaks, weekly minutes and the missed days with their Level deduction. The honest
                 // breathing trend (S4) sits further down, in the stress content (`BreathPreRmssdTrendCard`).

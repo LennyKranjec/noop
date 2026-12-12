@@ -255,7 +255,7 @@ struct StateMissionCard: View {
             }
             .padding(TelosSpace.l)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(NoopPanelSurface(cornerRadius: TelosRadius.card))
+            .background(NoopPanelSurface(cornerRadius: TelosRadius.card, elevated: true))   // today's mission: lifted
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

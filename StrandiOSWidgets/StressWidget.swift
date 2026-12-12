@@ -130,6 +130,11 @@ struct StressWidgetView: View {
     }
     private var stats: StressTrace.Stats? { StressTrace.stats(series) }
     private var latest: Double? { series.last(where: { $0.level != nil })?.level }
+    /// When the newest scored stretch began. Not `snap.updated`: every heart-rate publish restamps that and
+    /// carries this curve forward unchanged, so it read "updated" on a curve hours old.
+    private var latestAt: Date? {
+        series.last(where: { $0.level != nil }).map { Date(timeIntervalSince1970: TimeInterval($0.ts)) }
+    }
 
     // The ramp's band anchors, from the Telos luminous hues rather than the local hexes the Glance twin
     // has to carry: teal calm, bioluminescent green steady, the `stress` amber tense. Tokens, so light
@@ -157,7 +162,7 @@ struct StressWidgetView: View {
                     .foregroundStyle(TelosColor.textSecondary)
                     .lineLimit(1)
                 Spacer(minLength: 4)
-                if let updated = entry.snap?.updated, updated != .distantPast {
+                if let updated = latestAt {
                     // Both halves are catalog keys the app already carries, `avg %@` and `Updated %@`,
                     // joined by a separator with nothing in it to translate. One composite key would have
                     // needed a new entry in ten locales to say what these two already say.

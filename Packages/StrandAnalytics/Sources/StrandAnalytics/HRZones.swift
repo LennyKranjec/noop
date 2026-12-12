@@ -127,7 +127,7 @@ extension HRZoneSet {
 public struct TimeInZone: Equatable, Sendable {
     /// Seconds in each of the five zones, indexed z1...z5 (zone[0] == Zone 1).
     public let seconds: [Double]
-    /// Seconds spent below Zone 1 (HR under 50% HRmax).
+    /// Seconds spent below Zone 1 (HR under the zone set's Zone 1 lower edge).
     public let belowZone1: Double
 
     public init(seconds: [Double], belowZone1: Double) {

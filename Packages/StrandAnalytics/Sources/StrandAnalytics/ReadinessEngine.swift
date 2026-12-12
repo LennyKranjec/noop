@@ -84,7 +84,8 @@ public enum ReadinessEngine {
     private static let minBaseline    = 7    // need at least this many baseline nights
     private static let acuteWindow    = 7
     private static let chronicWindow  = 28
-    private static let minChronic     = 14   // need at least this much strain history for ACWR
+    private static let minChronic     = 14   // observed strain days the 28-day window needs for ACWR
+    private static let minAcute       = 4    // observed strain days the 7-day window needs (ACWR, monotony)
 
     // MARK: Entry point
 
@@ -201,20 +202,33 @@ public enum ReadinessEngine {
         }
 
         // Training Stress Balance (ACWR) + monotony --------------------------
-        let strainSeries = sorted.compactMap { $0.strain }
+        // CALENDAR windows of 7 and 28 days ending the day BEFORE the read day. Readiness is a morning
+        // read and the read day's own Effort is still accumulating (or a stale 0 before its first
+        // rescore), so it is not a complete day of load; for a past read day the windows are the load
+        // coming into it, and rows after it never enter. A calendar day with no strain value is SKIPPED,
+        // not zeroed: a worn day always carries an Effort row (a rest day is a low one), so a missing one
+        // is unobserved — `TrainingLoadEngine`'s rule too. Each window needs `minAcute` / `minChronic`
+        // observed days.
+        var strainByDay: [String: Double] = [:]
+        for r in sorted { if let s = r.strain, s.isFinite { strainByDay[r.day] = s } }
+        let loadEnd = WeeklyDigestEngine.addDays(latest.day, -1)
+        let canStep = WeeklyDigestEngine.parseYMD(latest.day) != nil
+        let chronicLoads: [Double] = canStep
+            ? (0..<chronicWindow).compactMap { strainByDay[WeeklyDigestEngine.addDays(loadEnd, -$0)] } : []
+        let acuteLoads: [Double] = canStep
+            ? (0..<acuteWindow).compactMap { strainByDay[WeeklyDigestEngine.addDays(loadEnd, -$0)] } : []
         var acwr: Double? = nil
         var monotony: Double? = nil
-        if strainSeries.count >= minChronic {
-            let acute = mean(Array(strainSeries.suffix(acuteWindow)))!
-            let chronic = mean(Array(strainSeries.suffix(chronicWindow)))!
+        if chronicLoads.count >= minChronic, acuteLoads.count >= minAcute,
+           let acute = mean(acuteLoads), let chronic = mean(chronicLoads) {
             if chronic > 0 {
                 let ratio = acute / chronic
                 acwr = ratio
                 signals.append(acwrSignal(ratio, acute: acute, chronic: chronic))
             }
-            // Foster monotony over the last week of strain.
-            let week = Array(strainSeries.suffix(acuteWindow))
-            if week.count >= 4, let sd = sampleSD(week), sd > 0, let m = mean(week) {
+            // Foster monotony over the same 7-day window.
+            let week = acuteLoads
+            if week.count >= minAcute, let sd = sampleSD(week), sd > 0, let m = mean(week) {
                 let mono = m / sd
                 monotony = mono
                 if mono >= 2.0 {

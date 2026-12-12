@@ -77,6 +77,11 @@ struct LiquidTodayView: View {
     /// tiers). Only applied when the ring shows the app's own figure; an unreadable tier is no badge.
     @State private var chargeConfidence: TelosConfidence = .solid
     @State private var restConfidence: TelosConfidence = .solid
+    /// The same persisted tier for the app's own Effort (`ScoreConfidence.SeriesKey.effort`).
+    @State private var effortConfidence: TelosConfidence = .solid
+    /// The newest body weight on or before the selected day: the morning weigh-in or Apple Health, the
+    /// weigh-in winning its day (`Repository.weightByDay`). Read in `load()`, never in `body`.
+    @State private var latestWeight: WeightReading? = nil
     /// Today's line from the weekly movement plan (HEALTH_V2 S3), shown in the STATE card. Nil when the
     /// plan has not evaluated today.
     @State private var weekGuidanceLine: String?
@@ -475,6 +480,7 @@ struct LiquidTodayView: View {
             .frame(maxWidth: .infinity)
             #endif
         }
+        .tabBarClearance()   // ends above the floating tab bar
         .coordinateSpace(name: Self.pullSpace)
         .refreshable { await pullRefresh() }
         #if os(iOS)
@@ -711,6 +717,8 @@ struct LiquidTodayView: View {
         await loadCloudDay()
         await refreshPlatformHealth()
         withAnimation(.easeOut(duration: 0.25)) { refreshing = false }
+        // A soft landing when the pull has finished: the day is fresh.
+        TelosHaptics.play(.settle, action: "home.pullDone")
     }
 
     // MARK: - Scene (the Telos hero)
@@ -737,13 +745,7 @@ struct LiquidTodayView: View {
                         LiquidBatteryButton()
                     }
                 }
-                Text(verbatim: "BIOLOGICAL OPTIMIZATION ENGINE")
-                    .font(TelosType.wordmarkSubline)
-                    .tracking(TelosType.Tracking.wordmarkSubline)
-                    .foregroundStyle(TelosColor.textTertiary)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.7)
-                    .accessibilityHidden(true)
+                // (The "BIOLOGICAL OPTIMIZATION ENGINE" subline is gone: owner, 2026-12.)
             }
             // LEVEL with the quest ring under it · the pentagon of the five parts.
             HomeLevelOrbRow(repo: repo, refreshTick: repo.refreshSeq,
@@ -817,15 +819,30 @@ struct LiquidTodayView: View {
     /// The compact strip under the rings: skin temperature · HRV · UV index. "—" when absent.
     private var stripItems: [HomeStripItem] {
         let hrv = displayDay?.avgHrv ?? hrvDay?.avgHrv
+        // A carried value names its night (both carries are unbounded), as the vitals card's footnote does.
+        let anchorKey: String = displayDay?.day ?? selectedDayKey
+        let hrvCarry: DailyMetric? = (displayDay?.avgHrv == nil && hrvDay?.avgHrv != nil) ? hrvDay : nil
+        // Resting HR under the HRV (owner, 2026-12), from the same night or, carried, from its own.
+        let rhr = displayDay?.restingHr ?? restingHrDay?.restingHr
+        let rhrCarry: DailyMetric? = (displayDay?.restingHr == nil && restingHrDay?.restingHr != nil) ? restingHrDay : nil
+        let vitalsCarry: DailyMetric? = [hrvCarry, rhrCarry].compactMap { $0 }.min { $0.day < $1.day }
+        let skinRow: DailyMetric? = [displayDay, vitalsDay, cachedSkinTempReadingDay]
+            .compactMap { $0 }
+            .first { $0.skinTempC != nil || $0.skinTempDevC != nil }
+        let skinCarry: DailyMetric? = (skinRow?.day ?? anchorKey) < anchorKey ? skinRow : nil
         // UV is "now": shown for today only, never under a past day's numbers.
         let uvWeather = selectedDayOffset == 0 ? weather : nil
         return [
             HomeStripItem(id: "skin", label: String(localized: "Skin Temp"),
                           value: TodayView.skinTempCardValue(reading: skinTempLeadReading,
                                                              fahrenheit: temperatureUnit == .fahrenheit),
+                          detail: skinCarry.map { TodayView.carriedCaption(priorDayKey: $0.day, todayKey: anchorKey) },
                           glyph: "thermometer.medium", tint: TelosColor.mint, route: .metric("skin_temp")),
             HomeStripItem(id: "hrv", label: "HRV",
                           value: hrv.map { "\(Int($0.rounded())) ms" } ?? TelosType.absent,
+                          detail: vitalsCarry.map { TodayView.carriedCaption(priorDayKey: $0.day, todayKey: anchorKey) },
+                          secondLabel: "RHR",
+                          secondValue: rhr.map { "\(Int($0)) bpm" } ?? TelosType.absent,
                           glyph: "waveform.path.ecg", tint: TelosColor.mint, route: .metric("hrv")),
             HomeStripItem(id: "uv", label: String(localized: "UV Index"),
                           value: uvWeather.map { String(format: "%.1f", $0.uvIndex) } ?? TelosType.absent,
@@ -953,12 +970,15 @@ struct LiquidTodayView: View {
                 })
                 EnergyTileView(balance: energy, onOpen: { openRoute(.stress) })
             }
-        // The water tile and, beside it, the bedroom tile (it draws nothing until a sensor is set up).
+        // The water tile, today's macros (back on Home, owner 2026-12: the health store's diary read and a
+        // CSV import, each figure tapping through to its last 30 days) and the bedroom tile (it draws
+        // nothing until a sensor is set up).
         case .hydrationNutrition:
             if selectedDayOffset == 0 {
                 HydrationTileView(
                     refreshKey: repo.nutritionSeq,
                     onOpen: { openRoute(.hydration) })
+                NutritionTileView(refreshKey: repo.nutritionSeq)
                 BedroomClimateTileView(onOpen: { showBedroomSettings = true })
             }
         case .yourCards: yourCardsSection
@@ -1055,13 +1075,34 @@ struct LiquidTodayView: View {
             onTapScore: { index in
                 switch index {
                 case 0: openRoute(.sleep)
-                case 1: guideSection = .charge
+                case 1: openRoute(.charge(chargeHeroFigure))
                 default: openRoute(.metric(HeroRingMetric.effort))
                 }
             }
         )
-        // The glass panel (faux glass: fill + luminous hairline + top glow; no shadow on a card, §2.1).
-        .background(NoopPanelSurface(cornerRadius: TelosRadius.hero, surfaceOpacity: cardOpacity))
+        // The glass panel, LIFTED (owner, 2026-12: shadows behind the special tiles). The shadow sits on the
+        // background shape alone, so the rings and text above it are not composited into it.
+        .background(NoopPanelSurface(cornerRadius: TelosRadius.hero, elevated: true, surfaceOpacity: cardOpacity))
+    }
+
+    /// The Charge ring's figure as drawn, handed to `ChargeDetailView` so the two never disagree. Origin
+    /// follows `heroCharge`'s own order; the last fallback there is the carried cloud row.
+    private var chargeHeroFigure: ChargeHeroFigure {
+        let ring = heroScores.first(where: { $0.id == 1 })
+        let fromCarriedCloud = whoopChargeToday == nil && noopCharge == nil && displayDay?.recovery == nil
+            && heroCharge != nil
+        let origin: ChargeFigureOrigin
+        if whoopChargeToday != nil || fromCarriedCloud { origin = .whoop }
+        else if noopCharge != nil { origin = .own }
+        else if heroCharge != nil { origin = .stored }
+        else { origin = .absent }
+        return ChargeHeroFigure(value: heroCharge, sourceLabel: ring?.secondary,
+                                confidence: ring?.confidence ?? .solid, origin: origin,
+                                isCarried: ring?.isCarried ?? heroIsCarried,
+                                carriedFrom: heroIsCarried ? heroDateLabel : nil,
+                                dayKey: fromCarriedCloud ? (cloudDay?.day ?? selectedDayKey) : selectedDayKey,
+                                // Rest is read for the selected day, so it does not belong to a carried one.
+                                restPercent: fromCarriedCloud ? nil : (noopRest ?? restScore))
     }
 
     /// The three rings, in the order the wearer asked for: Sleep, Recovery, Strain.
@@ -1141,6 +1182,8 @@ struct LiquidTodayView: View {
             chargeConf = .calibrating(done: nights, total: Baselines.minNightsSeed)
         }
         let restConf: TelosConfidence = restIsOwn ? restConfidence : .solid
+        // Effort's tier only qualifies the app's own figure, never WHOOP's strain.
+        let effortConf: TelosConfidence = heroOwnEffort != nil ? effortConfidence : .solid
         // EFFORT ON THE APP'S 0–100 AXIS (so the target caret shares it), printed on the wearer's scale; a
         // ring showing WHOOP's own strain prints it as WHOOP gave it.
         let scale = effortScale
@@ -1169,9 +1212,10 @@ struct LiquidTodayView: View {
                       secondary: target.map {
                           String(localized: "Typical range ≤ \(UnitFormatter.effortDisplay($0, scale: scale))")
                       },
+                      confidence: effortConf,
                       isCarried: heroIsCarried && heroOwnEffort == nil,
                       accessibilityText: Self.ringAccessibility(String(localized: "Effort"),
-                                                                heroEffort.map { _ in heroEffortText }, .solid)),
+                                                                heroEffort.map { _ in heroEffortText }, effortConf)),
         ]
     }
 
@@ -1309,7 +1353,8 @@ struct LiquidTodayView: View {
             VStack(spacing: NoopMetrics.sectionGap) {
                 ForEach(cards) { card in
                     if let route = card.route {
-                        NavigationLink(value: route) { hostedCard(for: card) }
+                        // The link owns the tap: its destination opens the chart's own detail.
+                        NavigationLink(value: route) { hostedCard(for: card).environment(\.chartDetailEnabled, false) }
                             .buttonStyle(.plain)
                     } else {
                         hostedCard(for: card)
@@ -1957,8 +2002,8 @@ struct LiquidTodayView: View {
 
     /// One editor-selected Key-Metric tile: the metric's value/tint/fill exactly as the old hard-coded
     /// tiles read them (Android's descriptor map is the twin), plus the metric-catalog `key` that names
-    /// both its 14-day spark series and its tap-through detail. Weight has no liquid value source yet —
-    /// its tile reads "—" but still taps through to the weight trend detail (which has its own series).
+    /// both its 14-day spark series and its tap-through detail. Weight reads the morning weigh-in merged
+    /// with Apple Health (`latestWeight`), and so does the weight trend detail it opens.
     @ViewBuilder
     private func ktileFor(_ metric: KeyMetric, hrv: Double?, rhr: Double?, sparkCutoff: String) -> some View {
         switch metric {
@@ -1967,7 +2012,9 @@ struct LiquidTodayView: View {
             // hero are the same number, so a carry that reached only one of them would put two answers for
             // Charge on one screen. (#543: one prior row feeds every recovery-derived read-out.) Strain below
             // stays raw, matching the Effort hero, which correctly does not carry.
-            ktile(String(localized: "Recovery"), icon: keyMetricIcon(metric), intText(chargeDisplay.pct), "%", StrandPalette.chargeColor, frac(chargeDisplay.pct), key: HeroRingMetric.charge, sparkCutoff: sparkCutoff)
+            // The ring's own order first (WHOOP's night, then the app's own), so the two never disagree.
+            let chargeTile: Double? = whoopChargeToday ?? noopCharge ?? chargeDisplay.pct
+            ktile(String(localized: "Recovery"), icon: keyMetricIcon(metric), intText(chargeTile), "%", StrandPalette.chargeColor, frac(chargeTile), key: HeroRingMetric.charge, sparkCutoff: sparkCutoff)
         case .effort:
             // #492: Effort is a load index (0–100 NOOP / 0–21 WHOOP), NOT a percentage, and the unit was
             // wrong on either axis. Fixed on Android and in `TodayView` at the time; THIS view kept the old
@@ -1977,7 +2024,9 @@ struct LiquidTodayView: View {
             // The ring's own resolution (`heroEffort`/`heroEffortText`), so tile, ring and the detail it opens agree.
             ktile(String(localized: "Strain"), icon: keyMetricIcon(metric), tileEffort == nil ? effortText(nil) : heroEffortText, "", StrandPalette.effortColor, frac(tileEffort), key: HeroRingMetric.effort, sparkCutoff: sparkCutoff)
         case .rest:
-            ktile(String(localized: "Rest"), icon: keyMetricIcon(metric), intText(restScore), "%", StrandPalette.restColor, frac(restScore), key: HeroRingMetric.rest, sparkCutoff: sparkCutoff)
+            // The Rest ring's order (WHOOP's night, then the app's own), without its carried cloud fallback.
+            let restTile: Double? = whoopRestToday ?? noopRest ?? restScore
+            ktile(String(localized: "Rest"), icon: keyMetricIcon(metric), intText(restTile), "%", StrandPalette.restColor, frac(restTile), key: HeroRingMetric.rest, sparkCutoff: sparkCutoff)
         case .hrv:
             ktile("HRV", icon: keyMetricIcon(metric), intText(hrv), "ms", StrandPalette.metricCyan, fracOver(hrv, 120), key: "hrv", sparkCutoff: sparkCutoff)
         case .restingHr:
@@ -2005,7 +2054,14 @@ struct LiquidTodayView: View {
                   fracOver(stepCount, 10000), key: stepsDetailKey, detailMetric: stepsDetailMetric,
                   caption: stepsCaption, sparkCutoff: sparkCutoff)
         case .weight:
-            ktile(String(localized: "Weight"), icon: keyMetricIcon(metric), "—", "", StrandPalette.metricAmber, nil, key: "weight", sparkCutoff: sparkCutoff)
+            // The newest weigh-in or Apple Health reading, one decimal in the wearer's unit; dated when
+            // it is not the selected day's own.
+            let weight = latestWeight
+            ktile(String(localized: "Weight"), icon: keyMetricIcon(metric),
+                  weight.map { WeightReading.number($0.kg, system: unitSystem) } ?? Self.noValueDash,
+                  UnitFormatter.massUnit(unitSystem), StrandPalette.metricAmber, nil, key: "weight",
+                  caption: weight.flatMap { $0.day == selectedDayKey ? nil : WeightReading.shortDate($0.day) },
+                  sparkCutoff: sparkCutoff)
         case .calories:
             // #616: imported-first value (imported ?: activeKcalEst) + route the tap to the matching
             // detail source, so the number, its sparkline and the chart it opens all agree.
@@ -2599,6 +2655,9 @@ struct LiquidTodayView: View {
         let newRestConfidence = Self.telosConfidence(await repo.series(
             key: ScoreConfidence.SeriesKey.rest, source: noopSource, from: selectedDayKey, to: selectedDayKey)
             .last.flatMap { ScoreConfidence.from(ordinal: $0.value) })
+        let newEffortConfidence = Self.telosConfidence(await repo.series(
+            key: ScoreConfidence.SeriesKey.effort, source: noopSource, from: selectedDayKey, to: selectedDayKey)
+            .last.flatMap { ScoreConfidence.from(ordinal: $0.value) })
         // Today's line from the weekly movement plan, for the STATE card (HEALTH_V2 S3 hand-off).
         let newWeekGuidanceLine = WeekPlanSource.shared.guidance(for: Repository.localDayKey(Date()))?.line
 
@@ -2613,6 +2672,8 @@ struct LiquidTodayView: View {
         async let appleA = repo.appleDailyRows()
         async let hrA = repo.hrBuckets(from: from, to: to, bucketSeconds: 300)
         async let wkA = repo.workoutRows()
+        // Body weight, the morning weigh-in merged with Apple Health: the tile's value and its spark.
+        async let weightA = repo.weightByDay(days: 400)
         // Ask the same cross-source resolver the Classic Today view uses which source actually won each
         // displayed score. Include the exact carried-Charge day; a fixed relative lookback can miss a
         // legitimately old carried score.
@@ -2663,6 +2724,8 @@ struct LiquidTodayView: View {
         for r in appleRowsForSpark where r.day >= sparkCutoff && r.day <= selectedDayKey {
             if let k = r.activeKcal { winImportedKcal[r.day] = max(winImportedKcal[r.day] ?? 0, k) }
         }
+        let weightSeries = await weightA
+        let newLatestWeight = WeightReading.latest(weightSeries, onOrBefore: selectedDayKey)
         var winOnDeviceKcal: [String: Double] = [:]
         for r in sparkRows { if let k = r.activeKcalEst { winOnDeviceKcal[r.day] = k } }
         let energyKcalSpark: [(String, Double)] = Set(winImportedKcal.keys).union(winOnDeviceKcal.keys).sorted()
@@ -2686,6 +2749,8 @@ struct LiquidTodayView: View {
             "steps_est": stepsSeries.filter { $0.day >= sparkCutoff && $0.day <= selectedDayKey }
                 .map { ($0.day, $0.value) },
             "sleep_performance": restSeries.filter { $0.day >= sparkCutoff && $0.day <= selectedDayKey }
+                .map { ($0.day, $0.value) },
+            "weight": weightSeries.filter { $0.day >= sparkCutoff && $0.day <= selectedDayKey }
                 .map { ($0.day, $0.value) },
         ]
         let newStress = await Task.detached(priority: .utility) {
@@ -2779,6 +2844,8 @@ struct LiquidTodayView: View {
         noopRest = ownScores.rest
         chargeConfidence = newChargeConfidence
         restConfidence = newRestConfidence
+        effortConfidence = newEffortConfidence
+        latestWeight = newLatestWeight
         weekGuidanceLine = newWeekGuidanceLine
         restScore = newRestScore
         spo2CandidateByDay = newSpo2CandidateByDay

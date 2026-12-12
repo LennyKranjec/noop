@@ -402,14 +402,6 @@ final class AICoachEngine: ObservableObject {
         didSet { UserDefaults.standard.set(includeOnDeviceSignals, forKey: Self.onDeviceSignalsKey) }
     }
 
-    /// K11: THIRD opt-in — send a chart image alongside the text when using Gemini's multimodal
-    /// API. OFF by default and gated behind `dataConsent` too. Only active when the provider is
-    /// Gemini (the only provider with multimodal support in the app). When on, the Coach composer
-    /// shows an "Attach chart" toggle; the rendered chart is sent as inline_data to Gemini.
-    @Published var multimodalChartEnabled: Bool {
-        didSet { UserDefaults.standard.set(multimodalChartEnabled, forKey: Self.multimodalChartKey) }
-    }
-
     private let repo: Repository
     private let session: URLSession
 
@@ -418,7 +410,6 @@ final class AICoachEngine: ObservableObject {
     private static let consentKey = "ai.dataConsent"
     private static let customConnectedKey = "ai.customConnected"
     private static let onDeviceSignalsKey = "ai.includeOnDeviceSignals"
-    private static let multimodalChartKey = "ai.multimodalChartEnabled"
     /// UserDefaults key holding the user's EDITED system prompt. Absent (or blank) means "use the
     /// built-in default". Small text key, never a secret, so plain UserDefaults is fine. Read FRESH
     /// per request (see `systemPrompt`) so an edit takes effect on the very next message.
@@ -440,8 +431,8 @@ final class AICoachEngine: ObservableObject {
     (Zone 2, mobility, extra sleep) and protect against accumulating effort debt.
     • Workout optimisation: progressive overload, polarised ~80/20 intensity, space hard sessions, \
     program deloads/periodisation, and treat sleep as the single biggest recovery lever.
-    • Always cite the user's ACTUAL numbers, give a concrete plan (today and the week ahead), and \
-    be specific, punchy and motivating - like a coach who knows them.
+    • Always cite the user's ACTUAL numbers and give one concrete next step (a week-ahead plan only \
+    when they ask for one); be specific, punchy and motivating - like a coach who knows them.
     • EVERY FIGURE BELONGS TO ONE DAY, and the data says which. Charge/recovery is the state of one \
     specific MORNING and expires with that day; effort is a running total for its own day; the sleep \
     figures belong to the night that ENDED on that date. Name the date of a figure you cite, and never \
@@ -450,10 +441,10 @@ final class AICoachEngine: ObservableObject {
     charge or effort as if it applied, and say plainly which parts cannot be known yet.
     If no data is provided, coach generally and invite them to turn on data access for personalised \
     advice. You are NOT a doctor - never diagnose; suggest a professional for genuine health concerns.
-    Format replies in simple Markdown, chat-sized: short paragraphs, **bold** for key numbers, \
-    bullet or numbered lists for plans (a week-ahead plan too: one short bullet per day), ### headings \
-    only when structure genuinely helps. Replies are read on a phone: avoid Markdown tables, at most one \
-    very small table (3 columns or fewer, 4 rows or fewer) and only if truly necessary. No code blocks.
+    Format replies in simple Markdown, chat-sized and SHORT: lead with the answer, a few short \
+    sentences or 3-5 bullets, **bold** for at most a few key numbers, one ### heading only when it \
+    genuinely helps. Replies are read on a phone: avoid Markdown tables, at most one very small table \
+    (3 columns or fewer, 4 rows or fewer) and only if truly necessary. No code blocks.
     """
 
     /// The system prompt actually sent, read FRESH from UserDefaults on every request so an edit in
@@ -464,6 +455,14 @@ final class AICoachEngine: ObservableObject {
             .trimmingCharacters(in: .whitespacesAndNewlines)
         if let stored, !stored.isEmpty { return stored }
         return Self.defaultSystemPrompt
+    }
+
+    /// The chat's framing as streamed: the instructions, the reply-style rule (short, no tables), and with
+    /// data access the inline-chart rule (`CoachChartPrompt`). Headless generations keep their own framing.
+    var chatSystemPrompt: String {
+        // Reminders are not biometric data, so they ride with or without data access.
+        let styled = Self.withMobileFormatting(systemPrompt) + "\n\n" + CoachReminderStore.shared.promptSection()
+        return dataConsent ? Self.withChartTokens(styled) : styled
     }
 
     /// The system prompt a request actually goes out with: the framing (the wearer's, or a one-shot
@@ -563,7 +562,7 @@ final class AICoachEngine: ObservableObject {
         // THOUSAND — and the figure under the composer therefore said a request was small right up to the
         // 413 that said it was not. The context is now assembled to `CoachRequestBudget.chat`, so the
         // honest estimate is the reserve plus whatever the budget lets the grounding be.
-        let reserved = reservedTokens(framing: systemPrompt, question: draft)
+        let reserved = reservedTokens(framing: chatSystemPrompt, question: draft)
             + windowedMessages().reduce(0) { $0 + CoachTokens.estimate($1.text) }
         guard dataConsent else { return reserved + CoachTokens.estimate(Self.sessionConstraints()) }
         // THE GROUNDING IS NOT REBUILT HERE. This runs on every keystroke, and assembling the context means
@@ -617,7 +616,6 @@ final class AICoachEngine: ObservableObject {
         self.customAuthHeader = AIProvider.customAuthHeader
         self.customConnected = UserDefaults.standard.bool(forKey: Self.customConnectedKey)
         self.includeOnDeviceSignals = UserDefaults.standard.bool(forKey: Self.onDeviceSignalsKey)
-        self.multimodalChartEnabled = UserDefaults.standard.bool(forKey: Self.multimodalChartKey)
     }
 
     // MARK: Key management
@@ -972,15 +970,13 @@ final class AICoachEngine: ObservableObject {
     /// `beginWorkoutFeedback`.
     @Published var activeWorkoutDossier: String?
 
-    /// K11: An optional chart image (base64-encoded PNG) to send with the next user message.
-    /// Set by the composer's "Attach chart" toggle when multimodal is enabled and the provider
-    /// is Gemini. Consumed (cleared) on the next send. nil when no image is attached.
-    @Published var pendingChartImage: String?
-
     /// Send a question: append it, build the metrics context, call the chosen provider with the
     /// system prompt + context + running history, parse the reply, append it. Never throws/crashes;
     /// failures land in `errorText`.
-    func send(_ userText: String, wireText: String? = nil) async {
+    ///
+    /// `contextBlock` replaces the context block of the same name for this request only (the Level-up
+    /// dossier stands in for the chat's level block, `sendLevelUp`).
+    func send(_ userText: String, wireText: String? = nil, contextBlock: CoachContextBlock? = nil) async {
         let trimmed = userText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { errorText = AICoachError.emptyQuestion.errorDescription; return }
         // The REASON there is no key, not a blanket `.noKey`: a key saved for another provider is a
@@ -1038,22 +1034,18 @@ final class AICoachEngine: ObservableObject {
         // weather, every turn of the running history, and the question the wearer just typed all go on the
         // wire beside it, and the provider meters the sum. Reserving them here is what stops a long
         // conversation quietly adding a thousand tokens per turn until a request is refused.
-        let reserved = reservedTokens(framing: systemPrompt, question: trimmed)
+        // The framing as sent (style and chart rules included) and the brief that goes in place of a named
+        // analysis' short title.
+        let reserved = reservedTokens(framing: chatSystemPrompt, question: wireOverrides[userMessage.id] ?? trimmed)
             + windowedMessages().reduce(0) { $0 + CoachTokens.estimate($1.text) }
         let context = dataConsent
             ? await buildFullContext(budget: CoachRequestBudget.chat.resolved(model: model),
-                                     reserved: reserved).text
+                                     reserved: reserved, replacing: contextBlock).text
             : noConsentNote + "\n\n" + Self.sessionConstraints()
         // K13: if the conversation overflows the sliding window, summarize the dropped middle so
         // the model retains context continuity. Best-effort; failure degrades to the old gap.
         await summarizeDroppedMiddleIfNeeded(key: key)
         var wire = wireMessages(context: context)
-
-        // K11: If a chart image is pending and the provider is Gemini, attach it to the last
-        // user turn as inline_data. Non-Gemini providers can't accept images, so the image is
-        // silently dropped (the text question still goes through). Cleared after consumption.
-        let imageBase64 = pendingChartImage
-        pendingChartImage = nil
 
         // K1: Stream the reply. Append a placeholder assistant message, then mutate its text as
         // chunks arrive by replacing the last element in `messages`. The transcript re-renders on
@@ -1062,6 +1054,7 @@ final class AICoachEngine: ObservableObject {
         let placeholder = ChatMessage(role: .assistant, text: "")
         appendMessage(placeholder)
         var accumulated = ""
+        let thinking = ThinkingFilter()
         // PERF: every `messages` write re-parses the whole reply as Markdown in the transcript, and
         // providers stream many small chunks per frame. Coalesce to at most one write per ~100 ms; the
         // final text is always written below (success and error paths alike), and `finish()` on exit
@@ -1078,14 +1071,17 @@ final class AICoachEngine: ObservableObject {
         defer { throttle.finish() }
 
         do {
-            try await streamProvider(key: key, messages: wire, inlineImage: imageBase64) { delta in
-                accumulated += delta
+            try await streamProvider(key: key, messages: wire) { delta in
+                // A reasoning model's <think> block never reaches the screen (`ThinkingFilter`).
+                accumulated += thinking.push(delta)
                 throttle.submit(accumulated)
             }
             throttle.finish()
-            // Finalize: apply the memory commands the reply carried and strip them, then trim. If the
-            // stream produced nothing, show "(no reply)".
-            let clean = CoachMemory.shared.apply(reply: accumulated)
+            accumulated = Self.finishThinking(thinking, accumulated)
+            // Finalize: apply the memory commands and the reminder directives the reply carried and strip
+            // them (a reminder leaves the app's own confirmation line), then trim. If the stream produced
+            // nothing, show "(no reply)".
+            let clean = CoachReminderStore.shared.apply(reply: CoachMemory.shared.apply(reply: accumulated))
             if let lastIdx = messages.indices.last, messages[lastIdx].role == .assistant {
                 messages[lastIdx] = ChatMessage(
                     id: placeholder.id, role: .assistant,
@@ -1122,6 +1118,26 @@ final class AICoachEngine: ObservableObject {
         }
     }
 
+    /// The Coach tab's Level-up button: a NEW chat, then one prepared question over a dossier built for it
+    /// (`CoachLevelUp`), which replaces the chat's own level block for this request. Without data access the
+    /// question still goes, without the dossier, and the coach answers generally.
+    func sendLevelUp() async {
+        guard !sending, !levelUpPreparing else { return }
+        levelUpPreparing = true
+        clearConversation()
+        var block: CoachContextBlock? = nil
+        if dataConsent {
+            let dossier = await CoachLevelUp.dossier(repo: repo)
+            block = CoachContextBlock(name: CoachLevelUp.blockName, value: 100, full: dossier,
+                                      short: CoachLevelContext.promptSection())
+        }
+        levelUpPreparing = false
+        await send(CoachLevelUp.question, wireText: CoachLevelUp.instruction, contextBlock: block)
+    }
+
+    /// True while the Level-up dossier is being read, so a second tap does not start a second request.
+    private var levelUpPreparing = false
+
     /// Proactively generate "Today's brief" the first time the Coach opens, readiness + a training
     /// prescription + one recovery tip, without the user typing. Requires a key + data consent.
     /// K1: streams the brief the same way `send` does.
@@ -1146,13 +1162,15 @@ final class AICoachEngine: ObservableObject {
         defer { sending = false; persistMessages() }
 
         let context = await briefContext()
+        let question = await briefQuestion()
         let wire: [(role: ChatMessage.Role, content: String)] =
-            [(.user, context + "\n\n---\n\n" + Self.briefInstruction)]
+            [(.user, context + "\n\n---\n\n" + question)]
 
         let prefix = "Today's brief\n\n"
         let placeholder = ChatMessage(role: .assistant, text: prefix)
         appendMessage(placeholder)
         var accumulated = ""
+        let thinking = ThinkingFilter()
         // PERF: coalesced like `send` — at most one `messages` write per ~100 ms; the final text is
         // always written below, and `finish()` on exit stops any late flush.
         let throttle = CoachStreamThrottle { text in
@@ -1167,10 +1185,11 @@ final class AICoachEngine: ObservableObject {
 
         do {
             try await streamProvider(key: key, messages: wire) { delta in
-                accumulated += delta
+                accumulated += thinking.push(delta)
                 throttle.submit(accumulated)
             }
             throttle.finish()
+            accumulated = Self.finishThinking(thinking, accumulated)
             let clean = CoachMemory.shared.apply(reply: accumulated)
             if clean.isEmpty {
                 if let lastIdx = messages.indices.last, messages[lastIdx].role == .assistant {
@@ -1224,6 +1243,15 @@ final class AICoachEngine: ObservableObject {
     (3) one specific thing to improve my charge. Be punchy and motivating.
     """
 
+    /// The brief's question: the three parts, and on a Sunday the week in review with its figures
+    /// (`CoachWeekInReview`) — only with data access, since those are the wearer's figures.
+    func briefQuestion(now: Date = Date()) async -> String {
+        guard dataConsent, let week = await CoachWeekInReview.block(repo: repo, now: now) else {
+            return Self.briefInstruction
+        }
+        return Self.briefInstruction + "\n\n" + week
+    }
+
     /// The brief's grounding, to the brief's own budget.
     ///
     /// Its own seam because BOTH brief paths — the one that streams into the transcript and the headless
@@ -1243,10 +1271,11 @@ final class AICoachEngine: ObservableObject {
     func generateBrief() async -> String? {
         guard isConfigured, dataConsent, let key = resolvedKey else { return nil }
         let context = await briefContext()
+        let question = await briefQuestion()
         let wire: [(role: ChatMessage.Role, content: String)] =
-            [(.user, context + "\n\n---\n\n" + Self.briefInstruction)]
+            [(.user, context + "\n\n---\n\n" + question)]
         guard let reply = try? await callProvider(key: key, messages: wire) else { return nil }
-        let clean = reply.trimmingCharacters(in: .whitespacesAndNewlines)
+        let clean = Self.strippingThinking(reply).trimmingCharacters(in: .whitespacesAndNewlines)
         return clean.isEmpty ? nil : clean
     }
 
@@ -1328,7 +1357,7 @@ final class AICoachEngine: ObservableObject {
                 messages: [(role: ChatMessage.Role.user, content: question)],
                 session: session
             )
-            let clean = reply.trimmingCharacters(in: .whitespacesAndNewlines)
+            let clean = Self.strippingThinking(reply).trimmingCharacters(in: .whitespacesAndNewlines)
             // A 200 with nothing in it is its own failure, not a network one: it is usually a model id
             // the provider does not serve, and `emptyReplyError` already writes that sentence.
             guard !clean.isEmpty else {
@@ -1487,13 +1516,22 @@ final class AICoachEngine: ObservableObject {
         await buildFullContext(budget: CoachRequestBudget.chat.resolved(model: model), reserved: 0).text
     }
 
-    func buildFullContext(budget: Int, reserved: Int) async -> CoachContextFit {
-        let blocks = await contextBlocks()
+    func buildFullContext(budget: Int, reserved: Int, replacing extra: CoachContextBlock? = nil) async -> CoachContextFit {
+        var blocks = await contextBlocks()
+        // A caller's own block takes the place of the one with its name, in reading order.
+        if let extra {
+            if let i = blocks.firstIndex(where: { $0.name == extra.name }) {
+                blocks[i] = extra
+            } else {
+                blocks.append(extra)
+            }
+        }
         // PERF: the fit recounts every block's characters at each trim step, which on a long context held
         // the main actor. Pure over value types, so it runs off it; the wearer is waiting, hence
         // `.userInitiated`.
+        let assembled = blocks
         let fit = await runUnescalated(priority: .userInitiated) {
-            CoachContextBudget.fit(blocks, budget: budget, reserved: reserved)
+            CoachContextBudget.fit(assembled, budget: budget, reserved: reserved)
         }
         lastContextTokens = CoachTokens.estimate(fit.text)
         if !fit.isComplete {
@@ -1758,21 +1796,35 @@ final class AICoachEngine: ObservableObject {
 
     /// K1: Dispatch to the user's chosen provider client's streaming method. The default
     /// `AIProviderClient.stream` falls back to `send` + a single delta, so providers without
-    /// streaming still work. K11: when an inline image is present, dispatches to
-    /// `streamWithImage` instead (Gemini overrides it; others ignore the image).
+    /// streaming still work.
     private func streamProvider(key: String,
                                 messages: [(role: ChatMessage.Role, content: String)],
-                                inlineImage: String? = nil,
                                 onDelta: (String) -> Void) async throws {
-        try await provider.client.streamWithImage(
+        try await provider.client.stream(
             key: key,
             model: model,
-            systemPrompt: requestSystemPrompt(Self.withMobileFormatting(systemPrompt)),
+            systemPrompt: requestSystemPrompt(chatSystemPrompt),
             messages: messages,
-            inlineImage: inlineImage,
             session: session,
             onDelta: onDelta
         )
+    }
+
+    /// The end of a filtered stream: whatever the filter still held, or — when the model spent its whole
+    /// budget thinking and never answered — its working, labelled as such rather than "(no reply)".
+    nonisolated static func finishThinking(_ filter: ThinkingFilter, _ shown: String) -> String {
+        let text = shown + filter.flush()
+        guard text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return text }
+        let stranded = filter.strandedReasoning()
+        return stranded.isEmpty ? text : "*(The model ran out of room while thinking; its working:)*\n\n" + stranded
+    }
+
+    /// A whole reply with its <think> blocks removed (the one-shot and headless paths).
+    nonisolated static func strippingThinking(_ reply: String) -> String {
+        guard reply.contains("<think>") else { return reply }
+        let filter = ThinkingFilter()
+        let shown = filter.push(reply)
+        return finishThinking(filter, shown)
     }
 
     /// Sliding window over the chat: the FIRST user turn (it carries the metrics context) plus the most

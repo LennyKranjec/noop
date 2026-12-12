@@ -100,6 +100,7 @@ struct LearnView: View {
             .padding(.horizontal, TelosSpace.pageGutter)
             .padding(.vertical, TelosSpace.l)
         }
+        .tabBarClearance()   // ends above the floating tab bar
         .background(TelosColor.groundGradient.ignoresSafeArea())
         .navigationTitle(Text("Learn"))
         .task { await load() }
@@ -391,6 +392,9 @@ private struct LearnStatsCard: View {
                 PGOverline("Your studying")
                 if !snapshot.weekly.isEmpty {
                     LearnWeekBars(minutes: snapshot.weekly)
+                        // Tap: the same 8 weeks as a scrubbable line, each week at its Monday.
+                        .chartDetail(title: "Hours per week", unit: "h", decimals: 1, tint: TelosColor.violet,
+                                     series: LearnWeekBars.series(snapshot.weekly, now: Date()))
                     Text("Hours per week, the last 8 weeks. The right-most bar is this week.")
                         .font(TelosType.caption)
                         .foregroundStyle(TelosColor.textTertiary)
@@ -425,6 +429,17 @@ private struct LearnWeekBars: View {
     let minutes: [Double]
 
     private var top: Double { max(minutes.max() ?? 0, 60) }
+
+    /// The bars as dated points (each week at its Monday, in hours), for the tap-through chart.
+    nonisolated static func series(_ minutes: [Double], now: Date) -> [ChartSeriesPoint] {
+        guard let monday = WeeklyDigestEngine.mondayOfWeek(containing: Repository.localDayKey(now)),
+              let thisWeek = ChartSeriesPoint.dayDate(monday) else { return [] }
+        let n = minutes.count
+        return minutes.enumerated().compactMap { i, m in
+            Calendar.current.date(byAdding: .day, value: -7 * (n - 1 - i), to: thisWeek)
+                .map { ChartSeriesPoint(date: $0, value: m / 60) }
+        }
+    }
 
     var body: some View {
         HStack(alignment: .bottom, spacing: TelosSpace.xs) {

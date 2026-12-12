@@ -97,4 +97,13 @@ final class VitalBandsTests: XCTestCase {
         let rows: [(day: String, value: Double?)] = [("not-a-date", 1.0), ("2026-06-01", 50.0)]
         XCTAssertEqual(VitalBands.calendarSeries(rows), [50.0])
     }
+
+    func testCalendarSeriesPadsTheBreakBeforeTheBandedDay() {
+        // Last reading 06-02, banded day 06-06: the three unworn days in between are part of the break.
+        let rows: [(day: String, value: Double?)] = [("2026-06-01", 50.0), ("2026-06-02", 52.0)]
+        XCTAssertEqual(VitalBands.calendarSeries(rows, padThroughDayBefore: "2026-06-06"),
+                       [50.0, 52.0, nil, nil, nil])
+        // A banded day right after the last row adds nothing.
+        XCTAssertEqual(VitalBands.calendarSeries(rows, padThroughDayBefore: "2026-06-03"), [50.0, 52.0])
+    }
 }

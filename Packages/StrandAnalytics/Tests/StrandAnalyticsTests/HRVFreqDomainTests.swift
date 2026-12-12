@@ -88,4 +88,29 @@ final class HRVFreqDomainTests: XCTestCase {
         XCTAssertNotNil(bands)
         XCTAssertTrue(bands!.hf.isFinite && bands!.hf > 0)
     }
+
+    // MARK: - Units: band powers are ms², not the unitless normalised periodogram
+
+    func testBandPowersSumToTheVarianceInMsSquared() {
+        // Broadband rhythm: 30 sines from 0.05 to 0.38 Hz, 4 ms each, fixed phases. Every beat survives
+        // cleaning (swings stay well under the 20 % ectopic gate), so the variance is the rr variance.
+        var rr: [Double] = []
+        var t = 0.0
+        while t < 300 {
+            var v = 900.0
+            for k in 0..<30 {
+                let hz: Double = 0.05 + 0.0113 * Double(k)
+                let phase: Double = 2 * Double.pi * hz * t + 1.7 * Double(k)
+                v += 4 * sin(phase)
+            }
+            rr.append(v)
+            t += v / 1000
+        }
+        let mean = rr.reduce(0, +) / Double(rr.count)
+        let variance = rr.reduce(0.0) { $0 + ($1 - mean) * ($1 - mean) } / Double(rr.count)
+        let bands = HRVFreqDomain.freqDomain(rawRR: rr)!
+        // Before the fix this read ~0.5 whatever the real power (the HF tile showed "0").
+        XCTAssertEqual(bands.totalPower / variance, 1.0, accuracy: 0.2)
+        XCTAssertGreaterThan(bands.hf, 50)
+    }
 }

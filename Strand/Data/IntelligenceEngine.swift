@@ -1162,16 +1162,25 @@ final class IntelligenceEngine: ObservableObject {
         // imported HRV/RHR/resp fields from computed values). Using the merge contaminated this very
         // "imported-only" baseline with computed values and made the fold window depend on whichever
         // refresh last ran (4000 vs 120 days). This mirrors the Android port's `days(importedDeviceId)`.
-        let hist = ((try? await store.dailyMetrics(deviceId: deviceId, from: "0000-01-01", to: "9999-12-31")) ?? [])
-            .sorted { $0.day < $1.day }
+        let histRows = (try? await store.dailyMetrics(deviceId: deviceId, from: "0000-01-01", to: "9999-12-31")) ?? []
         // HRV baseline honours the manual "Recalibrate baseline" epoch (noop.hrvBaselineEpoch); the
         // resting-HR baseline honours the Charge-wide sibling (noop.recoveryBaselineEpoch). Pass the
         // per-value "yyyy-MM-dd" day keys (parallel to the values) so foldHistory can drop every night
         // before the epoch. A 0 / absent epoch makes this byte-identical to the plain fold, so scoring is
         // unchanged until the user taps Recalibrate.
-        let hrvBase1 = Baselines.foldHistory(hist.map { $0.avgHrv }, dayKeys: hist.map { $0.day }, cfg: hrvCfg)
-        let rhrBase1 = Baselines.foldHistory(hist.map { $0.restingHr.map(Double.init) }, dayKeys: hist.map { $0.day },
-                                             cfg: rhrCfg, baselineEpoch: Baselines.recoveryBaselineEpoch())
+        // PERF: the sort and both folds walk the whole history (an epoch adds a date parse per night) and are
+        // pure, so they run off the main actor. Both epochs are read HERE, on the main actor, as before; the
+        // HRV one passed explicitly is the value its default would have read.
+        let hrvEpoch1 = Baselines.hrvBaselineEpoch()
+        let recoveryEpoch1 = Baselines.recoveryBaselineEpoch()
+        let (hist, hrvBase1, rhrBase1): ([DailyMetric], BaselineState, BaselineState) = await Task.detached(priority: .utility) {
+            let ordered = histRows.sorted { $0.day < $1.day }
+            let hrv = Baselines.foldHistory(ordered.map { $0.avgHrv }, dayKeys: ordered.map { $0.day }, cfg: hrvCfg,
+                                            baselineEpoch: hrvEpoch1)
+            let rhr = Baselines.foldHistory(ordered.map { $0.restingHr.map(Double.init) }, dayKeys: ordered.map { $0.day },
+                                            cfg: rhrCfg, baselineEpoch: recoveryEpoch1)
+            return (ordered, hrv, rhr)
+        }.value
         let baselines1 = AnalyticsEngine.ProfileBaselines(hrv: hrvBase1, restingHR: rhrBase1)
 
         // Keep each night's small result (daily metrics + sessions), NOT the raw streams , every field
@@ -2385,12 +2394,7 @@ final class IntelligenceEngine: ObservableObject {
         // respiration baseline outside this pass, cuts at the SAME day. 0 = single-brand history (no cut).
         // Not from a HISTORICAL chunk: its window may not reach the current device era at all.
         if !historical { UserDefaults.standard.set(respEraEpoch, forKey: ChargeBreakdownWiring.respEraEpochKey) }
-        let respFold = Baselines.foldHistory(respSeq, dayKeys: respDayKeys, cfg: respCfg,
-                                             baselineEpoch: max(recoveryEpoch, respEraEpoch))
-        // Skin-temp gated the same way for consistency: its only use-site re-checks `.usable`
-        // (AnalyticsEngine's skinTempDevC guard) so this is belt-and-suspenders, but it stops a
-        // future use-site from trusting a CALIBRATING baseline. (PR #97 review.)
-        let skinFold = Baselines.foldHistory(skinSeq, dayKeys: skinDayKeys, cfg: skinCfg, baselineEpoch: recoveryEpoch)
+        let respEpoch = max(recoveryEpoch, respEraEpoch)
         // #1614: the per-night HRV fold, traced. HRV ONLY, deliberately: it is Charge's dominant driver
         // and the one whose spread the score divides by, so tracing all four baselines would quadruple
         // the log for the three that are not the question being asked. Capped at the last 14 nights,
@@ -2410,19 +2414,6 @@ final class IntelligenceEngine: ObservableObject {
                                                     tail: 14)
             for line in traced.lines { diagnosticSink?(line, .recovery) }
         }
-        // E6: the EXACT ln(RMSSD) baseline Charge's HRV term reads — the same nightly history and the same
-        // epoch as the ms fold, folded over ln values with `Baselines.hrvLnCfg`. Stored HRV and every other
-        // consumer of the ms baseline are untouched.
-        let hrvLnSeq = Baselines.lnHRV(hrvSeq)
-        let baselines2 = AnalyticsEngine.ProfileBaselines(
-            // HRV honours noop.hrvBaselineEpoch; rhr/resp/skin honour noop.recoveryBaselineEpoch via their
-            // parallel day keys, so the manual Recalibrate restarts the whole Charge build-up together.
-            hrv: Baselines.foldHistory(hrvSeq, dayKeys: hrvDayKeys, cfg: hrvCfg, baselineEpoch: hrvEpoch),
-            restingHR: Baselines.foldHistory(rhrSeq, dayKeys: rhrDayKeys, cfg: rhrCfg, baselineEpoch: recoveryEpoch),
-            resp: respFold.usable ? respFold : nil,
-            skinTemp: skinFold.usable ? skinFold : nil,
-            hrvLn: Baselines.foldHistory(hrvLnSeq, dayKeys: hrvDayKeys, cfg: Baselines.hrvLnCfg,
-                                         baselineEpoch: hrvEpoch))
         // F3: POINT-IN-TIME baselines for pass 2. `baselines2` is the state after the NEWEST night; scoring
         // every day in the window against it let a day's Charge (and skin-temp deviation) be measured
         // against a baseline that already contained its OWN night and every LATER one, so a stored past
@@ -2432,17 +2423,44 @@ final class IntelligenceEngine: ObservableObject {
         // Recalibrate, or the respiration device-era cut) starts a fresh build-up only for the days ON or
         // AFTER it; a day before the epoch keeps the as-of baseline it had under the pre-epoch history.
         let scoredDayKeys = scoredNights.map { $0.daily.day }
-        let hrvAsOf = Baselines.foldHistoryAsOf(hrvSeq, dayKeys: hrvDayKeys, cfg: hrvCfg,
-                                                baselineEpoch: hrvEpoch, asOf: scoredDayKeys)
-        let hrvLnAsOf = Baselines.foldHistoryAsOf(hrvLnSeq, dayKeys: hrvDayKeys, cfg: Baselines.hrvLnCfg,
+        // PERF: every fold below is pure and walks the whole nightly history (an epoch adds a date parse per
+        // night), ten of them per pass, so the set runs off the main actor in one hop. Same sequences, same
+        // epochs (all read above, on the main actor), same order.
+        let (baselines2, hrvAsOf, hrvLnAsOf, rhrAsOf, respAsOf, skinAsOf):
+            (AnalyticsEngine.ProfileBaselines, [String: BaselineState], [String: BaselineState],
+             [String: BaselineState], [String: BaselineState], [String: BaselineState]) = await Task.detached(priority: .utility) {
+            let respFold = Baselines.foldHistory(respSeq, dayKeys: respDayKeys, cfg: respCfg,
+                                                 baselineEpoch: respEpoch)
+            // Skin-temp gated the same way for consistency: its only use-site re-checks `.usable`
+            // (AnalyticsEngine's skinTempDevC guard) so this is belt-and-suspenders, but it stops a
+            // future use-site from trusting a CALIBRATING baseline. (PR #97 review.)
+            let skinFold = Baselines.foldHistory(skinSeq, dayKeys: skinDayKeys, cfg: skinCfg, baselineEpoch: recoveryEpoch)
+            // E6: the EXACT ln(RMSSD) baseline Charge's HRV term reads — the same nightly history and the same
+            // epoch as the ms fold, folded over ln values with `Baselines.hrvLnCfg`. Stored HRV and every other
+            // consumer of the ms baseline are untouched.
+            let hrvLnSeq = Baselines.lnHRV(hrvSeq)
+            let latest = AnalyticsEngine.ProfileBaselines(
+                // HRV honours noop.hrvBaselineEpoch; rhr/resp/skin honour noop.recoveryBaselineEpoch via their
+                // parallel day keys, so the manual Recalibrate restarts the whole Charge build-up together.
+                hrv: Baselines.foldHistory(hrvSeq, dayKeys: hrvDayKeys, cfg: hrvCfg, baselineEpoch: hrvEpoch),
+                restingHR: Baselines.foldHistory(rhrSeq, dayKeys: rhrDayKeys, cfg: rhrCfg, baselineEpoch: recoveryEpoch),
+                resp: respFold.usable ? respFold : nil,
+                skinTemp: skinFold.usable ? skinFold : nil,
+                hrvLn: Baselines.foldHistory(hrvLnSeq, dayKeys: hrvDayKeys, cfg: Baselines.hrvLnCfg,
+                                             baselineEpoch: hrvEpoch))
+            let hrvAt = Baselines.foldHistoryAsOf(hrvSeq, dayKeys: hrvDayKeys, cfg: hrvCfg,
                                                   baselineEpoch: hrvEpoch, asOf: scoredDayKeys)
-        let rhrAsOf = Baselines.foldHistoryAsOf(rhrSeq, dayKeys: rhrDayKeys, cfg: rhrCfg,
-                                                baselineEpoch: recoveryEpoch, asOf: scoredDayKeys)
-        let respAsOf = Baselines.foldHistoryAsOf(respSeq, dayKeys: respDayKeys, cfg: respCfg,
-                                                 baselineEpoch: max(recoveryEpoch, respEraEpoch),
-                                                 asOf: scoredDayKeys)
-        let skinAsOf = Baselines.foldHistoryAsOf(skinSeq, dayKeys: skinDayKeys, cfg: skinCfg,
-                                                 baselineEpoch: recoveryEpoch, asOf: scoredDayKeys)
+            let hrvLnAt = Baselines.foldHistoryAsOf(hrvLnSeq, dayKeys: hrvDayKeys, cfg: Baselines.hrvLnCfg,
+                                                    baselineEpoch: hrvEpoch, asOf: scoredDayKeys)
+            let rhrAt = Baselines.foldHistoryAsOf(rhrSeq, dayKeys: rhrDayKeys, cfg: rhrCfg,
+                                                  baselineEpoch: recoveryEpoch, asOf: scoredDayKeys)
+            let respAt = Baselines.foldHistoryAsOf(respSeq, dayKeys: respDayKeys, cfg: respCfg,
+                                                   baselineEpoch: respEpoch,
+                                                   asOf: scoredDayKeys)
+            let skinAt = Baselines.foldHistoryAsOf(skinSeq, dayKeys: skinDayKeys, cfg: skinCfg,
+                                                   baselineEpoch: recoveryEpoch, asOf: scoredDayKeys)
+            return (latest, hrvAt, hrvLnAt, rhrAt, respAt, skinAt)
+        }.value
         func baselinesAsOf(_ day: String) -> AnalyticsEngine.ProfileBaselines {
             let resp = respAsOf[day]
             let skin = skinAsOf[day]

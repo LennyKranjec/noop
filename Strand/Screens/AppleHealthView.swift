@@ -564,6 +564,9 @@ struct AppleHealthView: View {
             sparkline: values.count > 1 ? sparkValues(values) : nil,
             sparkColor: accent
         )
+        // Tap: the window behind the tile's sparkline, scrubbable.
+        .chartDetail(title: label, format: { unit.isEmpty ? fmt($0) : "\(fmt($0)) \(unit)" }, tint: accent,
+                     series: rows.compactMap { ChartSeriesPoint(dayKey: $0.day, value: $0.value) })
     }
 
     /// Workouts is a count, not a series — its own fixed-height StatTile.
@@ -673,6 +676,10 @@ struct AppleHealthView: View {
                         valueFormat: fmt,
                         dateFormat: { TrendChart.dayKeyDateString($0) }   // UTC day-key points
                     )
+                    // Tap: the same window large, with range chips and low / mean / high.
+                    .chartDetail(title: title, format: fmt,
+                                 tint: StrandPalette.sample(stops: gradient.stops, at: 0.85),
+                                 series: rows.compactMap { ChartSeriesPoint(dayKey: $0.day, value: $0.value) })
                 } else if let only = vals.last {
                     // A single point is not a line — present the lone reading,
                     // never an "empty" state when the series has data.

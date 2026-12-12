@@ -414,6 +414,10 @@ private struct HeartRateSection: View {
                 .accessibilityValue(displayHR.map { hr in
                     zone.map { "\(hr) beats per minute, zone \($0)" } ?? "\(hr) beats per minute"
                 } ?? "no data")
+                // Tap: the rolling window, scrubbable to the second.
+                .chartDetail(title: "Live heart rate over time", unit: "bpm", tint: TelosColor.heart,
+                             scale: .seconds,
+                             series: series.map { ChartSeriesPoint(date: $0.date, value: $0.bpm) })
             } else {
                 VStack(spacing: NoopMetrics.space2) {
                     // The big fallback numeral ticks up to the live value (the hero number) — under
@@ -1452,6 +1456,11 @@ private struct LiquidVitalTile: View {
                     Sparkline(values: sparkline, gradient: Gradient(colors: [reading.metricColor.opacity(0.5), reading.metricColor]))
                         .frame(height: 22).padding(.top, 6)
                         .accessibilityHidden(true)
+                        // Tap: the vital's whole dated history (the sheet's empty state when none was kept).
+                        .chartDetail(title: Text(verbatim: reading.label),
+                                     format: { "\(reading.format($0)) \(reading.unit)" },
+                                     tint: reading.metricColor,
+                                     series: reading.chartHistory?() ?? [])
                 }
                 #endif
                 Text(reading.stateCaption)

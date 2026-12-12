@@ -88,6 +88,7 @@ struct LookAheadView: View {
             .padding(.horizontal, TelosSpace.pageGutter)
             .padding(.vertical, TelosSpace.l)
         }
+        .tabBarClearance()   // ends above the floating tab bar
         .background(TelosColor.groundGradient.ignoresSafeArea())
         .navigationTitle(Text("Look ahead"))
         .task { await source.refresh(model: model) }
@@ -178,7 +179,10 @@ struct LookAheadRow: View {
                                         .foregroundStyle(TelosColor.textSecondary)
                                 }
                             }
-                            Text(verbatim: source.currentIsLive(metric) ? "NOW" : "WEEK OF \(c.weekStart)")
+                            // A Level waiting for today's night is the last scored day's, so not "now".
+                            Text(verbatim: source.currentIsLive(metric)
+                                 ? (LevelBarModel.shared.trend?.pendingToday == true ? "LAST SCORED DAY" : "NOW")
+                                 : "WEEK OF \(c.weekStart)")
                                 .font(TelosType.scaleNumber)
                                 .foregroundStyle(TelosColor.textTertiary)
                         } else {
@@ -206,6 +210,11 @@ struct LookAheadRow: View {
                                         trend: p.bands.filter { $0.weeksAhead <= horizon },
                                         plan: (plan.projection?.bands ?? []).filter { $0.weeksAhead <= horizon },
                                         historyTint: tint)
+                        // Tap: the history in hand (single readings, else the weekly medians), scrubbable.
+                        .chartDetail(title: Text(verbatim: metric.displayName),
+                                     format: { metric.formatWithUnit($0) }, tint: tint,
+                                     series: GoalPathView.detailSeries(daily: source.recentDaily[metric.id] ?? [],
+                                                                       weekly: source.weekly[metric.id] ?? p.window))
                     scenarios(p, plan)
                 }
             }

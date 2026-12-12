@@ -187,6 +187,127 @@ public enum TreadmillTest {
         return deltas.reduce(0, +) / Double(deltas.count)
     }
 
+    // MARK: Over all tests
+
+    /// One test on the VO₂max course.
+    public struct VO2Point: Equatable, Sendable {
+        public let at: Date
+        public let vo2max: Double
+        /// Standard deviation between the test's stages; nil when not stored.
+        public let spread: Double?
+    }
+
+    /// The tests that produced a VO₂max, oldest first.
+    public static func vo2Course(_ logs: [Log]) -> [VO2Point] {
+        var out: [VO2Point] = []
+        for log in logs.sorted(by: { $0.at < $1.at }) {
+            guard let v = log.vo2max, v.isFinite else { continue }
+            var spread: Double? = nil
+            if let s = log.spread, s.isFinite, s >= 0 { spread = s }
+            out.append(VO2Point(at: log.at, vo2max: v, spread: spread))
+        }
+        return out
+    }
+
+    public struct StagePoint: Equatable, Sendable {
+        public let at: Date
+        public let heartRate: Double
+    }
+
+    /// One workload's settled heart rate across all tests.
+    public struct StageSeries: Equatable, Sendable {
+        /// Work-stage number at its latest test.
+        public let stage: Int
+        public let speedKmh: Double
+        public let gradePercent: Double
+        /// Oldest first.
+        public let points: [StagePoint]
+        public var first: Double? { points.first?.heartRate }
+        public var last: Double? { points.last?.heartRate }
+        /// Latest minus first; negative = fitter. Nil with fewer than two tests.
+        public var change: Double? {
+            guard points.count >= 2, let a = first, let b = last else { return nil }
+            return b - a
+        }
+    }
+
+    /// Same speed and incline, as `compare` matches them.
+    static func sameWorkload(_ s1: Double, _ g1: Double, _ s2: Double, _ g2: Double) -> Bool {
+        abs(s1 - s2) < 0.05 && abs(g1 - g2) < 0.05
+    }
+
+    private struct WorkloadKey {
+        var stage: Int
+        let speedKmh: Double
+        let gradePercent: Double
+    }
+
+    /// Every workload's heart rate over the tests, grouped by speed and incline (never by stage number alone),
+    /// ordered by incline, then speed.
+    public static func stageSeries(_ logs: [Log]) -> [StageSeries] {
+        var keys: [WorkloadKey] = []
+        var points: [[StagePoint]] = []
+        for log in logs.sorted(by: { $0.at < $1.at }) {
+            for h in log.stages where h.heartRate.isFinite && h.heartRate > 0 {
+                let p = StagePoint(at: log.at, heartRate: h.heartRate)
+                if let i = keys.firstIndex(where: {
+                    sameWorkload($0.speedKmh, $0.gradePercent, h.speedKmh, h.gradePercent)
+                }) {
+                    keys[i].stage = h.stage
+                    points[i].append(p)
+                } else {
+                    keys.append(WorkloadKey(stage: h.stage, speedKmh: h.speedKmh, gradePercent: h.gradePercent))
+                    points.append([p])
+                }
+            }
+        }
+        var out: [StageSeries] = []
+        for i in keys.indices {
+            out.append(StageSeries(stage: keys[i].stage, speedKmh: keys[i].speedKmh,
+                                   gradePercent: keys[i].gradePercent, points: points[i]))
+        }
+        return out.sorted { a, b in
+            a.gradePercent != b.gradePercent ? a.gradePercent < b.gradePercent : a.speedKmh < b.speedKmh
+        }
+    }
+
+    /// How many of the newest tests the short-term change spans.
+    public static let recentTests = 4
+
+    /// The latest test against the first, and against the oldest of the last `recent` tests.
+    public struct Progress: Equatable, Sendable {
+        public let tests: Int
+        public let vo2SinceFirst: Double?
+        /// Nil when the window reaches back to the first test anyway.
+        public let vo2Recent: Double?
+        /// Mean per-stage heart-rate change at the same work; negative = fitter.
+        public let heartSinceFirst: Double?
+        public let heartRecent: Double?
+    }
+
+    public static func progress(_ logs: [Log], recent: Int = TreadmillTest.recentTests) -> Progress {
+        let sorted = logs.sorted { $0.at < $1.at }
+        let window = Swift.max(2, recent)
+        let vo2 = vo2Course(sorted).map(\.vo2max)
+        var vo2First: Double? = nil
+        var vo2Recent: Double? = nil
+        if let last = vo2.last, vo2.count >= 2 {
+            vo2First = last - vo2[0]
+            if vo2.count > window { vo2Recent = last - vo2[vo2.count - window] }
+        }
+        let staged = sorted.filter { !$0.stages.isEmpty }
+        var heartFirst: Double? = nil
+        var heartRecent: Double? = nil
+        if let last = staged.last, staged.count >= 2 {
+            heartFirst = meanChange(compare(last.stages, with: staged[0].stages))
+            if staged.count > window {
+                heartRecent = meanChange(compare(last.stages, with: staged[staged.count - window].stages))
+            }
+        }
+        return Progress(tests: sorted.count, vo2SinceFirst: vo2First, vo2Recent: vo2Recent,
+                        heartSinceFirst: heartFirst, heartRecent: heartRecent)
+    }
+
     /// The next `weeks` Saturdays at `hour`, minus one whose week already holds a test (the six days before it).
     public static func reminderDates(now: Date, lastTest: Date?, weeks: Int, hour: Int = 9,
                                      calendar: Calendar) -> [Date] {

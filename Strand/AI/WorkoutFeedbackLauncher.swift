@@ -123,12 +123,23 @@ extension AICoachEngine {
         pendingPrompt = prompt
     }
 
-    /// Formatting for a phone-sized chat bubble. Appended to the chat's system prompt on every request
-    /// (see `withMobileFormatting`), so it also reaches a wearer who edited their own instructions.
+    /// Length and formatting for a phone-sized chat. Appended to the chat's system prompt on every request
+    /// (see `withMobileFormatting`), so it also reaches a wearer who edited their own instructions, and it
+    /// says it outranks them on length: the owner found the replies far too long.
     static let mobileFormattingRule = """
-    FORMATTING (mobile screen): the reply is read in a narrow chat bubble on a phone. Do NOT use Markdown \
-    tables; use short paragraphs and bullet lists instead. Only if a table is truly unavoidable, use at \
-    most one very small table (3 columns or fewer, 4 rows or fewer).
+    REPLY STYLE (mobile chat; these rules override any length or format guidance above):
+    - Answer in the user's language.
+    - Lead with the answer. No preamble, no restating the question, no generic disclaimers or sign-offs.
+    - Default length: at most 4-6 short sentences, or 3-5 short bullets. Go longer only when the user \
+    explicitly asks for detail or a full plan.
+    - Every number with its unit and the date it belongs to (e.g. "HRV 48 ms on 11 Dec").
+    - **Bold** at most 2-3 key figures. At most one short heading, and only if it really helps.
+    - FORMATTING (mobile screen): Do NOT use Markdown tables, code blocks or long lists; use short \
+    bullets instead.
+    - If more would help, end with a one-line offer such as "Mehr Details?" (in the user's language) \
+    instead of writing the details.
+    - The safety rules above still apply in full: never diagnose, and suggest a professional for \
+    genuine health concerns.
     """
 
     /// `base` with the mobile formatting rule appended once.

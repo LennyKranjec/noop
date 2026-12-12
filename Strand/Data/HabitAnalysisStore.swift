@@ -81,7 +81,11 @@ final class HabitAnalysisStore: ObservableObject {
         defer { refreshing = false }
 
         let snapshot = await HabitLedgerSource.build(repo: repo, asOf: today)
-        let report = HabitAssociation.analyse(inputs: snapshot.inputs, asOf: today)
+        // PERF: the association statistics are pure over the ledger, so they run off the main actor.
+        let inputs = snapshot.inputs
+        let report = await Task.detached(priority: .utility) {
+            HabitAssociation.analyse(inputs: inputs, asOf: today)
+        }.value
         let proposals = HabitTrialCatalog.proposals(
             report: report, context: HabitTrialStore.shared.eligibilityContext(inputs: snapshot.inputs, today: today))
         let next = Cache(computedAt: now, day: today, report: report, proposals: proposals)

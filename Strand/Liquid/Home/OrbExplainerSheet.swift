@@ -130,6 +130,9 @@ struct OrbExplainerSheet: View {
                 OrbLevelChart(points: points, span: span.rawValue)
                     .accessibilityElement(children: .ignore)
                     .accessibilityLabel(Text(chartSummary(points)))
+                    // Tap: the whole stored Level history, scrubbable.
+                    .chartDetail(title: "Level", decimals: 0, tint: TelosColor.mint,
+                                 series: history.compactMap { ChartSeriesPoint(dayKey: $0.day, value: $0.level) })
                 Text(verbatim: chartSummary(points))
                     .font(TelosType.caption)
                     .foregroundStyle(TelosColor.textTertiary)

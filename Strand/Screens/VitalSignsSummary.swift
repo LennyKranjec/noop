@@ -35,6 +35,9 @@ struct BodyVitalReading: Identifiable {
     /// knowing it runs high for you. Pure formatted data (a number and a unit), never a sentence.
     /// Defaulted so existing call sites keep compiling unchanged.
     var secondary: String? = nil
+    /// The whole dated series behind the sparkline, for the tap-through detail chart. Lazy: built only
+    /// when the chart opens. Defaulted so existing call sites keep compiling unchanged.
+    var chartHistory: (() -> [ChartSeriesPoint])? = nil
 
     var id: String { key }
 
@@ -169,7 +172,7 @@ enum BodyVitalSigns {
             VitalBands.calendarSeries(pts.filter { point in
                 guard let day else { return true }
                 return point.day < day
-            }.map { ($0.day, Optional($0.value)) })
+            }.map { ($0.day, Optional($0.value)) }, padThroughDayBefore: day)
         }
 
         let respPoints = points(key: "resp", \.respRateBpm)
@@ -226,6 +229,10 @@ enum BodyVitalSigns {
         // points already used for the value, just kept as a series rather than collapsed to `latest`.
         func trail(_ pts: [VitalPoint], window: Int = 14) -> [Double] {
             pts.suffix(window).map(\.value)
+        }
+        // The same points, dated, for the tile's tap-through chart (built only when it opens).
+        func dated(_ pts: [VitalPoint]) -> () -> [ChartSeriesPoint] {
+            return { pts.compactMap { ChartSeriesPoint(dayKey: $0.day, value: $0.value) } }
         }
 
         // Skin temp is bimodal: CSV imports store ABSOLUTE °C, the on-device pipeline a ±°C DEVIATION —
@@ -304,7 +311,8 @@ enum BodyVitalSigns {
                 day: respRow?.day,
                 source: respRow?.source,
                 missingCaption: String(localized: "No respiratory-rate value"),
-                sparkline: trail(respPoints)
+                sparkline: trail(respPoints),
+                chartHistory: dated(respPoints)
             ),
             BodyVitalReading(
                 key: "spo2",
@@ -342,7 +350,8 @@ enum BodyVitalSigns {
                        : (spo2rawRow != nil
                           ? String(localized: "Raw counts only — needs an import")
                           : String(localized: "No SpO₂ import or Health value"))),
-                sparkline: spo2IsCandidate ? trail(spo2CandidatePoints) : trail(spo2Points)
+                sparkline: spo2IsCandidate ? trail(spo2CandidatePoints) : trail(spo2Points),
+                chartHistory: dated(spo2IsCandidate ? spo2CandidatePoints : spo2Points)
             ),
             BodyVitalReading(
                 key: "spo2raw",
@@ -364,7 +373,8 @@ enum BodyVitalSigns {
                 day: spo2rawRow?.day,
                 source: spo2rawRow?.source,
                 missingCaption: String(localized: "No raw SpO₂ decode for the night"),
-                sparkline: trail(spo2rawPoints)
+                sparkline: trail(spo2rawPoints),
+                chartHistory: dated(spo2rawPoints)
             ),
             BodyVitalReading(
                 key: "rhr",
@@ -382,7 +392,8 @@ enum BodyVitalSigns {
                 day: rhrRow?.day,
                 source: rhrRow?.source,
                 missingCaption: String(localized: "No resting HR value"),
-                sparkline: trail(rhrPoints)
+                sparkline: trail(rhrPoints),
+                chartHistory: dated(rhrPoints)
             ),
             BodyVitalReading(
                 key: "hrv",
@@ -401,7 +412,8 @@ enum BodyVitalSigns {
                 source: hrvRow?.source,
                 missingCaption: String(localized: "No HRV value"),
                 sparkline: trail(hrvPoints),
-                caveat: hrvCaveat   // #1118
+                caveat: hrvCaveat,   // #1118
+                chartHistory: dated(hrvPoints)
             ),
             BodyVitalReading(
                 key: "skin",
@@ -421,7 +433,8 @@ enum BodyVitalSigns {
                 sparkline: trail(skinSeries.filter { VitalBands.isAbsoluteSkinTemp($0.value) == skinIsAbsolute }),
                 // #1636: the deviation this absolute was derived from, shown beneath it. Only when the
                 // headline IS the absolute — on a deviation-led tile it would just repeat the value.
-                secondary: skinSecondary
+                secondary: skinSecondary,
+                chartHistory: dated(skinSeries.filter { VitalBands.isAbsoluteSkinTemp($0.value) == skinIsAbsolute })
             ),
         ]
     }

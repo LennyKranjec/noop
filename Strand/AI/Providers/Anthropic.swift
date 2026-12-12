@@ -54,9 +54,11 @@ struct AnthropicClient: AIProviderClient {
         var wire: [[String: Any]] = []
         for m in messages { wire.append(["role": m.role.rawValue, "content": m.content]) }
 
+        // The streamed path is the chat and the brief, which are asked to be short; no extended thinking is
+        // requested, so 1500 is a full short answer with room to spare.
         let body: [String: Any] = [
             "model": model,
-            "max_tokens": 4096,
+            "max_tokens": 1500,
             "system": systemPrompt,
             "messages": wire,
             "stream": true

@@ -14,18 +14,37 @@ import StrandDesign
 
 /// The figures a goal's chart is drawn from. Pure, so the axis and the distance are testable.
 struct GoalPath: Equatable {
-    /// Weekly values as (weeks relative to now, value), oldest first.
+    /// Weekly medians as (weeks relative to TODAY, value), each in the middle of its week, oldest first.
     let points: [CGPoint]
+    /// Every single reading over the same span as (weeks relative to today, value), oldest first: the very values
+    /// the Level sheet's timeline draws, so the two charts can be read against each other (owner, 2026-12).
+    let daily: [CGPoint]
+    /// Chart x (0 = today) = projection week x (0 = this week) + `shift`. The weekly fit and the projection
+    /// bands count weeks from this Monday; the chart counts from today, the same origin as the goal's date.
+    let shift: Double
     let now: Double?
     let target: Double
     /// Weeks from now to the goal's date, never below 0.
     let targetWeeks: Double
 
-    init(history: [WeeklyValue], currentWeek: String, now: Double?, target: Double, targetDate: String, today: String) {
-        points = history.compactMap { w in
+    init(history: [WeeklyValue], daily: [DatedValue] = [], currentWeek: String, now: Double?, target: Double,
+         targetDate: String, today: String) {
+        // This Monday lies 0…6 days before today; a week's median stands for its middle, three days on.
+        let s = (ProjectionEngine.weeksBetween(today, currentWeek) ?? 0) + 3.0 / 7.0
+        shift = s
+        let weekly: [CGPoint] = history.compactMap { w in
             guard w.value.isFinite, let x = ProjectionEngine.weeksAhead(of: w.weekStart, currentWeek: currentWeek)
             else { return nil }
-            return CGPoint(x: Double(x), y: w.value)
+            return CGPoint(x: Double(x) + s, y: w.value)
+        }
+        .sorted { $0.x < $1.x }
+        points = weekly
+        // From the first week's Monday (or twelve weeks back without one) up to today.
+        let from = (weekly.first.map { Double($0.x) - 3.0 / 7.0 } ?? -12) - 1e-9   // a hair of slack for the float sums
+        self.daily = daily.compactMap { d -> CGPoint? in
+            guard d.value.isFinite, let x = ProjectionEngine.weeksBetween(today, d.day), x <= 0, x >= from
+            else { return nil }
+            return CGPoint(x: x, y: d.value)
         }
         .sorted { $0.x < $1.x }
         self.now = now
@@ -38,7 +57,7 @@ struct GoalPath: Equatable {
 
     /// The time axis, in weeks relative to now: from the oldest value to the goal.
     var xRange: ClosedRange<Double> {
-        let lo = min(points.first.map { Double($0.x) } ?? -1, -1)
+        let lo = min(points.first.map { Double($0.x) } ?? -1, daily.first.map { Double($0.x) } ?? -1, -1)
         return lo...max(targetWeeks, 1)
     }
 }
@@ -60,9 +79,12 @@ struct GoalPathView: View {
         let reading = source.currentIsLive(m) ? nil : source.latest(m)
         let nowValue = source.currentIsLive(m) ? source.current(m)?.value
             : (reading?.value ?? assessment.current ?? source.current(m)?.value)
-        let nowLabel = source.currentIsLive(m) || reading?.day == today ? "Heute"
-            : (reading != nil ? "Zuletzt" : "Letzte Woche")
-        let path = GoalPath(history: Array((source.weekly[m.id] ?? []).suffix(12)), currentWeek: week,
+        // A Level still waiting for today's night is the last scored day's, not today's.
+        let levelPending = LevelBarModel.shared.trend?.pendingToday == true
+        let nowLabel = (source.currentIsLive(m) && !levelPending) || reading?.day == today ? "Heute"
+            : (reading != nil || source.currentIsLive(m) ? "Zuletzt" : "Letzte Woche")
+        let path = GoalPath(history: Array((source.weekly[m.id] ?? []).suffix(12)),
+                            daily: source.recentDaily[m.id] ?? [], currentWeek: week,
                             now: nowValue,
                             target: assessment.goal.target, targetDate: assessment.goal.targetDate, today: today)
         VStack(alignment: .leading, spacing: TelosSpace.s) {
@@ -86,9 +108,14 @@ struct GoalPathView: View {
             GoalPathChart(metric: m, path: path, fit: projection?.fit, bands: projection?.bands ?? [],
                           tint: LookAheadStyle.tint(m))
                 .frame(height: 132)
-            Text(verbatim: nowLabel == "Letzte Woche"
-                 ? "Linie: Median je abgeschlossener Woche · großer Punkt: letzte Woche"
-                 : "Linie: Median je abgeschlossener Woche · großer Punkt: " + (nowLabel == "Heute" ? "heute" : "letzter Wert"))
+                // Tap: every reading in hand (each day, else each week's median), against the goal.
+                .chartDetail(title: Text(verbatim: m.displayName), format: { m.formatWithUnit($0) },
+                             target: assessment.goal.target, tint: LookAheadStyle.tint(m),
+                             series: GoalPathView.detailSeries(daily: source.recentDaily[m.id] ?? [],
+                                                               weekly: source.weekly[m.id] ?? []))
+            Text(verbatim: (path.daily.isEmpty ? "" : "Dünn: jeder Tag · ")
+                 + "Dick: Median je abgeschlossener Woche · großer Punkt: "
+                 + (nowLabel == "Heute" ? "heute" : (nowLabel == "Letzte Woche" ? "letzte Woche" : "letzter Wert")))
                 .font(TelosType.caption)
                 .foregroundStyle(TelosColor.textTertiary)
             if let fit = projection?.fit {
@@ -104,6 +131,14 @@ struct GoalPathView: View {
             }
         }
         .accessibilityElement(children: .combine)
+    }
+
+    /// The tap-through chart's series: the single readings when there are any, else the weekly medians
+    /// (each at its Monday). Built only when the detail opens.
+    static func detailSeries(daily: [DatedValue], weekly: [WeeklyValue]) -> [ChartSeriesPoint] {
+        let days = daily.compactMap { ChartSeriesPoint(dayKey: $0.day, value: $0.value) }
+        if days.count >= 2 { return days }
+        return weekly.compactMap { ChartSeriesPoint(dayKey: $0.weekStart, value: $0.value) }
     }
 
     /// "Trend +0,4 pro Woche · Standardabweichung ±1,2", or that the trend cannot be told apart from noise.
@@ -141,14 +176,19 @@ private struct GoalPathChart: View {
         Canvas { ctx, size in draw(&ctx, size) }
     }
 
+    /// The fit at chart x (weeks from today); the fit itself counts weeks from this Monday's week.
     private func line(_ f: TrendFit, _ x: Double) -> Double {
-        f.significant ? f.interceptAtCurrentWeek + f.slopePerWeek * x : f.flatLevel
+        let w = x - path.shift
+        return f.significant ? f.interceptAtCurrentWeek + f.slopePerWeek * w : f.flatLevel
     }
+
+    /// A projection band's place on the chart's axis.
+    private func bandX(_ b: ProjectionBand) -> Double { Double(b.weeksAhead) + path.shift }
 
     private func draw(_ ctx: inout GraphicsContext, _ size: CGSize) {
         let xr = path.xRange
-        let shown = bands.filter { Double($0.weeksAhead) <= xr.upperBound }.sorted { $0.weeksAhead < $1.weeksAhead }
-        var ys: [Double] = path.points.map { Double($0.y) } + [path.target]
+        let shown = bands.filter { bandX($0) > 0 && bandX($0) <= xr.upperBound }.sorted { $0.weeksAhead < $1.weeksAhead }
+        var ys: [Double] = path.points.map { Double($0.y) } + path.daily.map { Double($0.y) } + [path.target]
         if let now = path.now { ys.append(now) }
         for b in shown { ys += [b.low, b.high] }
         if let f = fit {
@@ -210,14 +250,24 @@ private struct GoalPathChart: View {
             let start = fit.map { line($0, 0) } ?? path.now ?? shown[0].center
             var area = Path()
             area.move(to: CGPoint(x: px(0), y: py(start)))
-            for b in shown { area.addLine(to: CGPoint(x: px(Double(b.weeksAhead)), y: py(b.high))) }
-            for b in shown.reversed() { area.addLine(to: CGPoint(x: px(Double(b.weeksAhead)), y: py(b.low))) }
+            for b in shown { area.addLine(to: CGPoint(x: px(bandX(b)), y: py(b.high))) }
+            for b in shown.reversed() { area.addLine(to: CGPoint(x: px(bandX(b)), y: py(b.low))) }
             area.closeSubpath()
             ctx.fill(area, with: .color(LookAheadStyle.trend.opacity(0.18)))
             var centre = Path()
             centre.move(to: CGPoint(x: px(0), y: py(start)))
-            for b in shown { centre.addLine(to: CGPoint(x: px(Double(b.weeksAhead)), y: py(b.center))) }
+            for b in shown { centre.addLine(to: CGPoint(x: px(bandX(b)), y: py(b.center))) }
             ctx.stroke(centre, with: .color(LookAheadStyle.trend), style: StrokeStyle(lineWidth: 1.5, dash: [5, 3]))
+        }
+        // EVERY DAY, thin and faint under the weeks: the same values as the Level sheet's timeline.
+        if path.daily.count > 1 {
+            var days = Path()
+            for (i, p) in path.daily.enumerated() {
+                let c = CGPoint(x: px(Double(p.x)), y: py(Double(p.y)))
+                if i == 0 { days.move(to: c) } else { days.addLine(to: c) }
+            }
+            ctx.stroke(days, with: .color(tint.opacity(0.35)),
+                       style: StrokeStyle(lineWidth: 1, lineCap: .round, lineJoin: .round))
         }
         // THE WEEKS AS ONE LINE (owner, 2026-12): loose dots read as noise; joined they read as a course.
         if path.points.count > 1 {

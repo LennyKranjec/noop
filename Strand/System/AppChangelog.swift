@@ -7,7 +7,7 @@ enum AppChangelog {
 
     /// Bump this when you add a release below. The "What's New" sheet shows automatically when the
     /// stored last-seen version is behind this. (Decoupled from the bundle version on purpose.)
-    static let currentVersion = "12.1.3"
+    static let currentVersion = "12.1.4"
 
     struct Release: Identifiable {
         let version: String
@@ -19,6 +19,22 @@ enum AppChangelog {
 
     /// Newest first.
     static let releases: [Release] = [
+        Release(
+            version: "12.1.4",
+            title: "Every chart answers, a Charge page, and a shorter coach",
+            date: "December 2026",
+            items: [
+                "**Tap any chart** for its history, and slide a finger across it for the date and value.",
+                "**Charge has its own page:** HRV, resting heart rate, breathing, skin temperature, Rest and SpO₂ against your normal, with their histories.",
+                "**The coach answers short,** can put one small chart of your own data into a reply, set reminders, and the gold arrow asks it for your biggest Level lever.",
+                "**Honest numbers:** nine calculation fixes and fourteen labels that now say what they show.",
+                "**Home:** weight from your morning weigh-in, macros back, resting HR under HRV, your weakest parts and personal best beside the pentagon, three ring styles, and Didot for the Level.",
+                "**Smoother:** refreshes compute once, tab switches no longer re-lay every tab, pages scroll fully past the tab bar.",
+                "**Body clock** reads your usual wake time from two weeks of nights, not one session.",
+                "**VO₂max test history** across all tests, and reminders that keep coming.",
+                "**Sundays:** a week in review in the morning brief. The Learn tab is paused for now.",
+            ]
+        ),
         Release(
             version: "12.1.3",
             title: "A coach that answers at once, a calmer breathing screen",

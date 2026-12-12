@@ -670,6 +670,19 @@ struct BodyClockCard: View {
                         .foregroundStyle(StrandPalette.textTertiary)
                 }
                 .accessibilityElement(children: .combine)
+                // The fit's other figure, so the card is never only a sentence (owner, 2026-12: "no values").
+                if estimate.confidence != .unreadable {
+                    HStack(spacing: 6) {
+                        Image(systemName: "figure.walk")
+                            .font(TelosType.glyphChevron)
+                            .foregroundStyle(hue)
+                            .accessibilityHidden(true)
+                        Text("Daily activity peak around \(clockString(estimate.acrophaseHours))")
+                            .font(StrandFont.footnote)
+                            .foregroundStyle(StrandPalette.textTertiary)
+                    }
+                    .accessibilityElement(children: .combine)
+                }
 
                 if let plan, plan.direction != .none, let firstDay = plan.days.first {
                     Divider().overlay(StrandPalette.hairline)
@@ -737,7 +750,10 @@ struct BodyClockCard: View {
             return String(localized: "Hard to read right now")
         }
         if mins <= 20 {
-            return String(localized: "About in sync with your schedule")
+            // In sync, with the figure behind it: a bare sentence read as "no values".
+            return mins == 0
+                ? String(localized: "About in sync with your schedule")
+                : String(localized: "About in sync with your schedule") + " (±\(mins) min)"
         }
         return estimate.offsetVsScheduleMinutes > 0
             ? String(localized: "About \(mins) min later than your schedule")

@@ -33,8 +33,8 @@ import Foundation
 // 5. THE HORIZON IS CAPPED WHERE THE BAND STOPS BEING INFORMATIVE. Rule: a horizon h is shown only while
 //    the extrapolation factor √(1 + (π/2)/k + 1.1·(h − x̄)²/Sxx) ≤ 2.5, i.e. while the band at h is at
 //    most 2.5× as wide as the band from week-to-week scatter alone. The factor depends only on WHICH weeks
-//    have data, never on their values, so the cap cannot be gamed by a lucky series. In practice: 6 weeks
-//    of history → up to 4 weeks ahead, 8 → 8, 10+ → 12. Never beyond 12.
+//    have data, never on their values, so the cap cannot be gamed by a lucky series. In practice (contiguous
+//    weeks): 6 weeks of history → up to 5 weeks ahead, 8 → 9, 10+ → 12. Never beyond 12.
 //
 // 6. ABSTENTION. Fewer than `minWeeks` (6) weekly values in the window ⇒ "not enough history to project
 //    (n of 6 weeks)". Never a line from 2 points.

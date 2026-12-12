@@ -1105,6 +1105,11 @@ private struct WorkoutHRTraceCard: View, Equatable {
                     .frame(maxWidth: .infinity, minHeight: Self.chartHeight)
             } else {
                 chart(points: points, yDomain: yDomain, xMax: xMax)
+                    // Tap: the trace so far by clock time, scrubbable.
+                    .chartDetail(title: "Heart rate since start", unit: "bpm", tint: TelosColor.heart, scale: .seconds,
+                                 series: points.map {
+                                     ChartSeriesPoint(date: Date(timeIntervalSince1970: TimeInterval(startSec) + $0.offset), value: $0.bpm)
+                                 })
             }
         }
         .padding(.bottom, TelosSpace.s)

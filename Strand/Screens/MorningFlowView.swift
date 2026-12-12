@@ -142,6 +142,8 @@ private struct MorningProgress: View {
 
 /// Today's weight, after the brief: a scale, one number to a tenth of a kilo, nudged from the last one.
 /// Saving sets the profile weight (calories, VO₂max) and keeps the day's point under its own source.
+/// It opens on the newest reading of either source (`Repository.weightByDay`), the profile weight only
+/// until that read lands, and names the reading before today with the change against it.
 private struct MorningWeightView: View {
     let step: Int
     let total: Int
@@ -152,6 +154,10 @@ private struct MorningWeightView: View {
     /// The weight in tenths of a kilo, so a nudge can never leave a rounding error behind.
     @State private var tenths = 0
     @State private var started = false
+    /// Set by the first nudge, so the stored reading landing late never overwrites the wearer's number.
+    @State private var touched = false
+    /// The newest reading before today, for the small comparison line.
+    @State private var previous: WeightReading? = nil
 
     private var kg: Double { Double(tenths) / 10 }
 
@@ -178,10 +184,17 @@ private struct MorningWeightView: View {
                         .foregroundStyle(TelosColor.diagMuted)
                 }
                 .accessibilityElement(children: .combine)
+                if let previous {
+                    Text(verbatim: comparisonLine(previous))
+                        .font(TelosType.caption)
+                        .monospacedDigit()
+                        .foregroundStyle(TelosColor.diagMuted)
+                }
                 HStack(spacing: TelosSpace.s) {
                     nudge("−1", -10)
-                    nudge("−0.1", -1)
-                    nudge("+0.1", 1)
+                    // The tenths repeat while held, so a kilo or two is not ten taps.
+                    RepeatingWeightNudge(label: "−0.1") { bump(-1) }
+                    RepeatingWeightNudge(label: "+0.1") { bump(1) }
                     nudge("+1", 10)
                 }
             }
@@ -202,12 +215,37 @@ private struct MorningWeightView: View {
             started = true
             tenths = Int((profile.weightKg * 10).rounded())
         }
+        .task { await loadLatest() }
+    }
+
+    /// The newest reading of either source pre-fills the scale; the one before today is the comparison.
+    private func loadLatest() async {
+        let series = await repo.weightByDay(days: 400)
+        let today = Repository.localDayKey(Date())
+        previous = WeightReading.before(series, dayKey: today)
+        if !touched, let latest = WeightReading.latest(series, onOrBefore: today) {
+            tenths = min(2500, max(300, Int((latest.kg * 10).rounded())))
+        }
+    }
+
+    /// "Yesterday 74.8 kg · +0.2 kg" — or the reading's date when it is older than yesterday.
+    private func comparisonLine(_ prior: WeightReading) -> String {
+        let yesterday = Repository.localDayKey(Date().addingTimeInterval(-86_400))
+        let when = prior.day == yesterday ? String(localized: "Yesterday") : (WeightReading.shortDate(prior.day) ?? prior.day)
+        let change = kg - prior.kg
+        let sign = abs(change) < 0.05 ? "±" : (change > 0 ? "+" : TelosType.minus)
+        return "\(when) " + String(format: "%.1f kg", prior.kg) + " \u{00B7} " + sign + String(format: "%.1f kg", abs(change))
+    }
+
+    private func bump(_ delta: Int) {
+        touched = true
+        TelosHaptics.play(.select)
+        tenths = min(2500, max(300, tenths + delta))
     }
 
     private func nudge(_ label: String, _ delta: Int) -> some View {
         Button {
-            TelosHaptics.play(.select)
-            tenths = min(2500, max(300, tenths + delta))
+            bump(delta)
         } label: {
             Text(verbatim: label)
                 .font(TelosType.headline)
@@ -229,6 +267,56 @@ private struct MorningWeightView: View {
         Task { await repo.logManualWeight(kg: value, day: day) }
         TelosHaptics.play(.success)
         onDone()
+    }
+}
+
+/// A ±0.1 nudge that repeats while held: one step on touch-down, then a steady repeat after a short pause.
+/// Drawn like the plain nudges; VoiceOver gets one step per activation.
+private struct RepeatingWeightNudge: View {
+    let label: String
+    let action: () -> Void
+
+    @State private var repeater: Task<Void, Never>? = nil
+
+    var body: some View {
+        Text(verbatim: label)
+            .font(TelosType.headline)
+            .monospacedDigit()
+            .foregroundStyle(TelosColor.diagText)
+            .lineLimit(1)
+            .minimumScaleFactor(0.7)
+            .frame(maxWidth: .infinity, minHeight: TelosSpace.hitTarget)
+            .background(TelosColor.diagLine, in: Capsule(style: .continuous))
+            .opacity(repeater == nil ? 1 : 0.7)
+            .contentShape(Capsule(style: .continuous))
+            .gesture(
+                DragGesture(minimumDistance: 0)
+                    .onChanged { _ in start() }
+                    .onEnded { _ in stop() }
+            )
+            .onDisappear { stop() }
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(Text(verbatim: label + " kg"))
+            .accessibilityAddTraits(.isButton)
+            .accessibilityAction { action() }
+    }
+
+    private func start() {
+        guard repeater == nil else { return }
+        action()
+        let fire = action
+        repeater = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 450_000_000)
+            while !Task.isCancelled {
+                fire()
+                try? await Task.sleep(nanoseconds: 90_000_000)
+            }
+        }
+    }
+
+    private func stop() {
+        repeater?.cancel()
+        repeater = nil
     }
 }
 
@@ -526,6 +614,9 @@ final class DailyBriefModel: ObservableObject {
     @Published private(set) var summaryUnavailable = false
     /// Learn's study guideline for today, nil for a wearer who has never used Learn. See `studyCard`.
     @Published private(set) var studyHours: StudyBudget?
+    /// Sundays only: this week against last (`WeeklyDigestSource`, Monday-anchored), for the week-in-review
+    /// card. Built once in `prepare`, nil on every other day and with no reading this week.
+    @Published private(set) var weekReview: WeeklyDigest?
 
     private var prepared = false
 
@@ -553,6 +644,7 @@ final class DailyBriefModel: ObservableObject {
         await levelBar.reload(repo: repo)
         readLevel(presentedAt: presentedAt)
         await gatherNight(repo: repo)
+        weekReview = Self.sundayReview(days: repo.days, presentedAt: presentedAt)
         ready = true
 
         // THE NIGHT MAY STILL BE ON ITS WAY. Rather than settle for "still syncing", the brief keeps
@@ -617,6 +709,8 @@ final class DailyBriefModel: ObservableObject {
     /// the morning, nothing studied yet. Folds any finished study days into the capacity first. Nil when the
     /// wearer has never used Learn.
     private static func studyBudget(repo: Repository, today: String, charge: Double?) -> StudyBudget? {
+        // Learn is hidden: no study read, no recalibration, no card.
+        guard LearnFeature.enabled else { return nil }
         let log = StudySessionLog.shared
         guard !log.sessions.isEmpty else { return nil }
         let store = StudyCalibrationStore.shared
@@ -627,6 +721,43 @@ final class DailyBriefModel: ObservableObject {
         let context = StudyDayContext(sleepLastNightHours: sleep.last, sleepMean7Hours: sleep.mean7,
                                       charge: charge, effortToday: nil, studiedTodayMinutes: 0)
         return store.budget(context: context)
+    }
+
+    /// The week in review on a Sunday (local calendar), from the merged history already in memory. Nil on
+    /// any other day, and for a week with no reading.
+    nonisolated static func sundayReview(days: [DailyMetric], presentedAt: Date,
+                                         calendar: Calendar = .current) -> WeeklyDigest? {
+        guard calendar.component(.weekday, from: presentedAt) == 1 else { return nil }
+        let digest = WeeklyDigestSource.digest(from: days, anchorDay: Repository.localDayKey(presentedAt))
+        return digest.isEmpty ? nil : digest
+    }
+
+    /// The metric that moved most against last week (on its typical spread), both weeks measured. Pure.
+    nonisolated static func biggestMover(_ digest: WeeklyDigest) -> WeeklyMetricSummary? {
+        digest.metrics
+            .filter { $0.weekOverWeek.current.n > 0 && $0.weekOverWeek.previous.n > 0 && $0.normalisedMove != 0 }
+            .max { abs($0.normalisedMove) < abs($1.normalisedMove) }
+    }
+
+    /// One line for the week ahead, read off the week's balance and the metric that slipped most. Pure.
+    nonisolated static func weekFocus(_ digest: WeeklyDigest) -> String {
+        switch digest.balance {
+        case .overreaching:
+            return "Effort outran Charge: put the hard days after a good night, and keep the first two easy."
+        case .underloaded:
+            return "Charge went unspent: there is room for one or two harder sessions this week."
+        case .balanced, .insufficient:
+            break
+        }
+        let slipped = digest.metrics
+            .filter { $0.wowGoodness < 0 && !$0.isRoughComparison && $0.metric != .effort }
+            .max { abs($0.normalisedMove) < abs($1.normalisedMove) }
+        switch slipped?.metric {
+        case .rest?: return "Rest slipped: make the sleep window the fixed point of the week."
+        case .hrv?, .rhr?: return "Your nightly signals drifted: keep the load moderate until they settle."
+        case .charge?: return "Charge dipped: match each day's Effort to the morning's Charge."
+        default: return "Keep the rhythm: a steady sleep window and load matched to Charge."
+        }
     }
 
     static func metrics(today: DailyMetric?, yesterday: DailyMetric?) -> [Metric] {
@@ -650,7 +781,10 @@ final class DailyBriefModel: ObservableObject {
             m("resp", "Resp. rate", today?.respRateBpm, yesterday?.respRateBpm,
               { String(format: "%.1f /min", $0) }, false),
             m("spo2", "SpO₂", today?.spo2Pct, yesterday?.spo2Pct, { String(format: "%.0f %%", $0) }, true),
-            m("skin", "Skin temp", today?.skinTempDevC, yesterday?.skinTempDevC,
+            // Deviation only: imports write an absolute wrist °C into this column, not a "+33.1 °C" change.
+            m("skin", "Skin temp",
+              today?.skinTempDevC.flatMap { VitalBands.isAbsoluteSkinTemp($0) ? nil : $0 },
+              yesterday?.skinTempDevC.flatMap { VitalBands.isAbsoluteSkinTemp($0) ? nil : $0 },
               { String(format: "%+.1f °C", $0) }, nil),
         ].compactMap { $0 }
     }
@@ -727,7 +861,9 @@ struct DailyBriefView: View {
                     EnergyCheckInPrompt(slot: .morning, question: "How much energy do you have this morning?")
                     if !model.metrics.isEmpty { metricsGrid }
                     summaryCard
-                    if let study = model.studyHours { studyCard(study) }
+                    // Sundays only: the week against the one before (`DailyBriefModel.weekReview`).
+                    if let week = model.weekReview { weekReviewCard(week) }
+                    if LearnFeature.enabled, let study = model.studyHours { studyCard(study) }
                     daylightCard
                 }
                 .padding(.horizontal, TelosSpace.xl)
@@ -979,6 +1115,91 @@ struct DailyBriefView: View {
         .padding(TelosSpace.l)
         .frame(maxWidth: .infinity, alignment: .leading)
         .diagCard()
+    }
+
+    /// THE WEEK IN REVIEW, Sundays: this week's mean of each headline figure with the change against last
+    /// week (lower resting HR reads as good news), the metric that moved most, and one line for the week
+    /// ahead. The figures are `WeeklyDigest`'s own; Effort is printed on the wearer's scale.
+    private func weekReviewCard(_ digest: WeeklyDigest) -> some View {
+        let factor = UnitPrefs.currentEffortDisplayFactor()
+        let order: [WeeklyMetric] = [.charge, .effort, .rest, .rhr, .hrv]
+        let rows = order.compactMap { digest.summary($0) }.filter { $0.thisWeek.n > 0 }
+        let mover = DailyBriefModel.biggestMover(digest)
+        return VStack(alignment: .leading, spacing: TelosSpace.s) {
+            HStack(alignment: .firstTextBaseline) {
+                DiagOverline("Week in review")
+                Spacer(minLength: TelosSpace.s)
+                Text(verbatim: weeklyDigestRangeLabel(digest))
+                    .font(TelosType.scaleNumber)
+                    .foregroundStyle(TelosColor.diagMuted)
+            }
+            VStack(spacing: 0) {
+                ForEach(Array(rows.enumerated()), id: \.element.metric.rawValue) { index, row in
+                    weekRow(row, factor: row.metric == .effort ? factor : 1)
+                    if index < rows.count - 1 {
+                        Rectangle().fill(TelosColor.diagLine).frame(height: TelosStroke.line)
+                    }
+                }
+            }
+            if let mover {
+                Text(verbatim: "Biggest mover: " + mover.metric.label + " "
+                     + Self.signedChange(mover.wowDelta * (mover.metric == .effort ? factor : 1), unit: mover.metric.unit))
+                    .font(TelosType.subhead)
+                    .foregroundStyle(TelosColor.diagText)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Text(verbatim: DailyBriefModel.weekFocus(digest))
+                .font(TelosType.subhead)
+                .foregroundStyle(TelosColor.diagMuted)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(TelosSpace.l)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .diagCard()
+    }
+
+    /// One metric: this week's mean, last week's beside it, and the change as an arrow. A side with no
+    /// reading last week shows a dash, not a zero change.
+    private func weekRow(_ s: WeeklyMetricSummary, factor: Double) -> some View {
+        let unit = s.metric.unit.isEmpty ? "" : " " + s.metric.unit
+        let decimals = (s.metric == .effort && factor != 1) ? "%.1f" : "%.0f"
+        let hasLast = s.weekOverWeek.previous.n > 0
+        return HStack(alignment: .firstTextBaseline, spacing: TelosSpace.s) {
+            Text(verbatim: s.metric.label)
+                .font(TelosType.scaleNumber)
+                .textCase(.uppercase)
+                .foregroundStyle(TelosColor.diagMuted)
+            Spacer(minLength: TelosSpace.s)
+            Text(verbatim: String(format: decimals, s.thisWeek.mean * factor) + unit)
+                .font(TelosType.numeralS)
+                .foregroundStyle(TelosColor.diagText)
+            if hasLast {
+                Text(verbatim: "vs " + String(format: decimals, s.weekOverWeek.previous.mean * factor))
+                    .font(TelosType.numeralXS)
+                    .foregroundStyle(TelosColor.diagMuted)
+            }
+            Group {
+                if hasLast {
+                    // Effort up is neither good nor bad news on its own: untinted.
+                    trendLabel(s.wowDelta * factor, higherIsBetter: s.metric == .effort ? nil : s.metric.higherIsBetter,
+                               suffix: "")
+                } else {
+                    Text(TelosType.absent)
+                        .font(TelosType.numeralXS)
+                        .foregroundStyle(TelosColor.diagMuted)
+                }
+            }
+            .frame(minWidth: 64, alignment: .trailing)
+        }
+        .padding(.vertical, TelosSpace.s)
+        .accessibilityElement(children: .combine)
+    }
+
+    /// "+4 bpm" / "−3" — the signed change, whole units (one decimal under 10).
+    private static func signedChange(_ change: Double, unit: String) -> String {
+        let magnitude = abs(change) >= 10 ? String(format: "%.0f", abs(change)) : String(format: "%.1f", abs(change))
+        let sign = change > 0 ? "+" : (change < 0 ? TelosType.minus : "±")
+        return sign + magnitude + (unit.isEmpty ? "" : " " + unit)
     }
 
     /// Learn's study guideline for today, in the daylight card's register. Only for a wearer who has used

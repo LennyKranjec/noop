@@ -73,8 +73,56 @@ extension WidgetSnapshot {
         return restByDay[anchorDay] ?? (anchorIsToday ? restSeries.last?.value : nil)
     }
 
+    /// SINGLE-FLIGHT per `reload` flavour (PERF), the same shape as `Repository.refresh(days:)`. One sync
+    /// asks for a full publish from several places at once (the `refreshSeq` hook, the post-offload tail,
+    /// the foreground pass, a deferred re-score), and each one re-ran every read and the stress curve.
+    ///   - with none running, the call runs one publish and returns when it ends (as before);
+    ///   - with one running, the call queues ONE follow-up and waits for it; every call arriving while
+    ///     that follow-up is still queued joins it, so a burst of N calls costs at most two publishes;
+    ///   - the follow-up starts only after the running one has ended and after every call that joined it
+    ///     was made, so every caller returns after a publish that STARTED after its call.
     @MainActor
     static func publish(from model: AppModel, reload: Bool = true) async {
+        // A queued follow-up has not started yet, so it starts after this call: join it.
+        if let queued = PublishFlight.queued[reload] {
+            await queued.value
+            return
+        }
+        if let running = PublishFlight.running[reload] {
+            let queued = Task { @MainActor in
+                await running.value
+                // Promote: from here on this is the running publish, and a new caller queues behind it.
+                PublishFlight.queued[reload] = nil
+                let run = Task { @MainActor in
+                    await WidgetSnapshot.performPublish(from: model, reload: reload)
+                }
+                PublishFlight.running[reload] = run
+                await run.value
+                if PublishFlight.running[reload] == run { PublishFlight.running[reload] = nil }
+            }
+            PublishFlight.queued[reload] = queued
+            await queued.value
+            return
+        }
+        let run = Task { @MainActor in
+            await WidgetSnapshot.performPublish(from: model, reload: reload)
+        }
+        PublishFlight.running[reload] = run
+        await run.value
+        if PublishFlight.running[reload] == run { PublishFlight.running[reload] = nil }
+    }
+
+    /// The full publish currently running, and the one follow-up queued behind it, per `reload` flavour.
+    /// Main-actor state like every publisher here, so the check-then-set above cannot race.
+    @MainActor
+    private enum PublishFlight {
+        static var running: [Bool: Task<Void, Never>] = [:]
+        static var queued: [Bool: Task<Void, Never>] = [:]
+    }
+
+    /// One full publish — the body `publish(from:reload:)` coalesces. Never call it directly.
+    @MainActor
+    private static func performPublish(from model: AppModel, reload: Bool) async {
         if reload { await refreshWidgetPresence() }
         let days = model.repo.days
         let now = Date()

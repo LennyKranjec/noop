@@ -100,6 +100,59 @@ final class TreadmillTestTests: XCTestCase {
         XCTAssertEqual(try JSONDecoder().decode([TreadmillTest.Log].self, from: data), [log])
     }
 
+    private func makeLog(week: Int, vo2: Double?, spread: Double? = nil,
+                     _ stages: [TreadmillTest.StageHeart]) -> TreadmillTest.Log {
+        TreadmillTest.Log(at: Date(timeIntervalSince1970: 1_790_000_000 + Double(week) * 604_800), vo2max: vo2,
+                          spread: spread, stages: stages)
+    }
+
+    private func heart(_ stage: Int, _ grade: Double, _ hr: Double, speed: Double = 5.5) -> TreadmillTest.StageHeart {
+        TreadmillTest.StageHeart(stage: stage, speedKmh: speed, gradePercent: grade, heartRate: hr)
+    }
+
+    func testTheVO2CourseIsOldestFirstAndSkipsTestsWithoutOne() {
+        let logs = [makeLog(week: 2, vo2: 44, spread: 1.5, [heart(1, 2, 110)]),
+                    makeLog(week: 0, vo2: 42, [heart(1, 2, 114)]),
+                    makeLog(week: 1, vo2: nil, [heart(1, 2, 112)])]
+        let course = TreadmillTest.vo2Course(logs)
+        XCTAssertEqual(course.map(\.vo2max), [42, 44])
+        XCTAssertNil(course[0].spread)
+        XCTAssertEqual(course[1].spread, 1.5)
+    }
+
+    func testStageSeriesGroupBySpeedAndIncline() throws {
+        let logs = [makeLog(week: 0, vo2: 40, [heart(1, 2, 120), heart(2, 4, 130)]),
+                    makeLog(week: 1, vo2: 41, [heart(1, 2, 118), heart(2, 4, 128, speed: 5.0)]),
+                    makeLog(week: 2, vo2: 42, [heart(1, 2, 115), heart(2, 4, 126)])]
+        let series = TreadmillTest.stageSeries(logs)
+        XCTAssertEqual(series.count, 3, "5.0 km/h at 4 % is a different workload")
+        let flat = try XCTUnwrap(series.first { $0.gradePercent == 2 })
+        XCTAssertEqual(flat.points.map(\.heartRate), [120, 118, 115])
+        XCTAssertEqual(try XCTUnwrap(flat.change), -5, accuracy: 1e-9)
+        let four = try XCTUnwrap(series.first { $0.gradePercent == 4 && $0.speedKmh == 5.5 })
+        XCTAssertEqual(four.points.count, 2)
+        XCTAssertEqual(try XCTUnwrap(four.change), -4, accuracy: 1e-9)
+        let slow = try XCTUnwrap(series.first { $0.speedKmh == 5.0 })
+        XCTAssertNil(slow.change, "one test is no trend")
+        XCTAssertEqual(series.map(\.gradePercent), [2, 4, 4])
+    }
+
+    func testProgressSinceTheFirstAndOverTheLastTests() throws {
+        // VO₂max 40 … 45, stage 1 heart rate 130 … 125, one per week.
+        let logs = (0..<6).map { w in makeLog(week: w, vo2: 40 + Double(w), [heart(1, 2, 130 - Double(w))]) }
+        let p = TreadmillTest.progress(logs, recent: 4)
+        XCTAssertEqual(p.tests, 6)
+        XCTAssertEqual(try XCTUnwrap(p.vo2SinceFirst), 5, accuracy: 1e-9)
+        XCTAssertEqual(try XCTUnwrap(p.heartSinceFirst), -5, accuracy: 1e-9)
+        // The last four: week 2 against week 5.
+        XCTAssertEqual(try XCTUnwrap(p.vo2Recent), 3, accuracy: 1e-9)
+        XCTAssertEqual(try XCTUnwrap(p.heartRecent), -3, accuracy: 1e-9)
+        let few = TreadmillTest.progress(Array(logs.prefix(3)), recent: 4)
+        XCTAssertNil(few.vo2Recent, "the window already starts at the first test")
+        XCTAssertNil(few.heartRecent)
+        XCTAssertNil(TreadmillTest.progress(Array(logs.prefix(1))).vo2SinceFirst)
+    }
+
     func testSaturdayRemindersSkipATestedWeek() throws {
         var cal = Calendar(identifier: .gregorian)
         cal.timeZone = try XCTUnwrap(TimeZone(identifier: "UTC"))

@@ -73,6 +73,11 @@ struct StrengthProgressionDetailView: View {
                            valueFormat: { StrengthProgressionCopy.kgUnit($0) },
                            accessibilityLabel: String(localized: "Estimated one-rep max by session"),
                            yDomain: lo < hi ? lo...hi : nil)
+                    // Tap: every session large, with range chips and low / mean / high.
+                    .chartDetail(title: "Estimated one-rep max",
+                                 format: { StrengthProgressionCopy.kgUnit($0) },
+                                 tint: StrandPalette.accent,
+                                 series: points.map { ChartSeriesPoint($0) })
             },
             footer: { footerStats })
     }

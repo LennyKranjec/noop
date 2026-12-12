@@ -434,6 +434,12 @@ struct StressView: View {
                     // keeps reading `hours`: the totals bar's shares still have to sum to the day.
                     // Only the line and its ruler follow the finer read.
                     DaytimeLoadLine(hours: day.timeline)
+                        // Tap: the drawn points by time of day (unscored hours are left out, not zeroed).
+                        .chartDetail(title: "Autonomic load through the day", decimals: 1, tint: TelosColor.stress,
+                                     scale: .intraday,
+                                     series: day.timeline.compactMap { p in
+                                         p.level.map { ChartSeriesPoint(date: Date(timeIntervalSince1970: TimeInterval(p.startTs)), value: $0) }
+                                     })
 
                     // Hour ruler under the line (first / midday / last covered hour).
                     if let lo = day.timeline.first?.hour, let hi = day.timeline.last?.hour {
@@ -638,7 +644,7 @@ struct StressView: View {
                         } else if f.hf > 0 {
                             StatTile(
                                 label: "HF power",
-                                value: "\(Int(f.hf.rounded()))",
+                                value: "\(Int(f.hf.rounded())) ms²",
                                 caption: String(localized: "Parasympathetic (rest) band of your HRV."),
                                 accent: StressRamp.steady
                             )
@@ -671,6 +677,9 @@ struct StressView: View {
                 sparkline: model.sparkValues.count > 1 ? model.sparkValues : nil,
                 sparkColor: StressRamp.color(model.score)
             )
+            // Tap: the whole daily proxy history behind the 14-day micro-line.
+            .chartDetail(title: "Stress", decimals: 1, tint: TelosColor.stress,
+                         series: ChartSeriesPoint.fromUTCDays(model.fullTrend))
             // Resting HR — an INCREASE is the stressful direction.
             markerTile(
                 label: "Resting HR",
@@ -760,6 +769,9 @@ struct StressView: View {
                         accessibilityLabel: String(localized: "Stress trend"),
                         yDomain: 0...yTop
                     )
+                    // Tap: the full history, scrubbable (the window above is only the card's slice).
+                    .chartDetail(title: "Stress Trend", decimals: 1, tint: TelosColor.stress,
+                                 series: ChartSeriesPoint.fromUTCDays(model.fullTrend))
                 } footer: {
                     ChartFooter([
                         ("Today", String(format: "%.1f", model.score)),
@@ -907,7 +919,8 @@ private struct LiveStressNowRow: View {
                 .textCase(.uppercase)
                 .foregroundStyle(TelosColor.textTertiary)
             Spacer(minLength: TelosSpace.s)
-            if let level = monitor.level, level.isFinite {
+            // `current`, not `level`: a reading past its 15 minutes is not "right now".
+            if let level = monitor.current, level.isFinite {
                 Text(verbatim: StressBand(score: level).word)
                     .font(TelosType.headline)
                     .foregroundStyle(StressRamp.color(level))

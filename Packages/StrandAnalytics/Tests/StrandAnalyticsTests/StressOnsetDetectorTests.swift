@@ -241,4 +241,14 @@ final class StressOnsetDetectorTests: XCTestCase {
         XCTAssertFalse(d.shouldNudge)
         XCTAssertEqual(d.reason, .notAnEdge)
     }
+
+    func test_fast_rmssd_skips_the_splice_over_a_removed_beat() {
+        // Every adjacent difference is 40 ms; one ectopic beat (400 ms) is removed by cleaning. Its two
+        // neighbours (880, 880) must not be spliced into a 0 ms "difference" that drags RMSSD down.
+        var rr = jittered(900, jitter: 20, 60)
+        rr[30] = 400
+        let d = StressOnsetDetector.evaluate(rrBuffer: rr, currentHR: 70, recentMotionG: 0.0,
+            sessionActive: false, state: .initial, config: on, nowSec: 10_000, tzOffsetSec: 0)
+        XCTAssertEqual(d.fastRMSSD ?? -1, 40, accuracy: 1e-9)
+    }
 }

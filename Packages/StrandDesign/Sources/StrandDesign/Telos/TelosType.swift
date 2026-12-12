@@ -221,18 +221,32 @@ public struct TelosNumeralStyle {
 /// Live, capped big-numeral font. `@ScaledMetric` re-renders the view when the text size changes.
 private struct TelosNumeralModifier: ViewModifier {
     private let style: TelosNumeralStyle
+    private let level: Bool
     @ScaledMetric private var scaled: CGFloat
 
-    init(style: TelosNumeralStyle) {
+    init(style: TelosNumeralStyle, level: Bool = false) {
         self.style = style
+        self.level = level
         self._scaled = ScaledMetric(wrappedValue: style.size, relativeTo: style.relativeTo)
     }
 
     func body(content: Content) -> some View {
         let capped: CGFloat = min(scaled, style.size * max(style.cap, 1))
         return content
-            .font(TelosType.numeralFont(size: capped, weight: style.weight))
-            .tracking(style.tracking)
+            .font(level ? TelosType.levelNumeralFont(size: capped)
+                        : TelosType.numeralFont(size: capped, weight: style.weight))
+            .tracking(level ? 0 : style.tracking)
+    }
+}
+
+public extension TelosType {
+    /// The Level's own numeral face (owner, 2026-12: chose Didot from a side-by-side). A high-contrast
+    /// serif, the one place the app leaves SF: the Level is its headline figure. Falls back to the system
+    /// serif where Didot is not installed.
+    static let levelFontName = "Didot"
+
+    static func levelNumeralFont(size: CGFloat) -> Font {
+        Font.custom(levelFontName, fixedSize: max(1, size))
     }
 }
 
@@ -241,6 +255,11 @@ public extension View {
     /// tabular, scaled with Dynamic Type up to the style's cap, with its tracking.
     func telosNumeral(_ style: TelosNumeralStyle) -> some View {
         modifier(TelosNumeralModifier(style: style))
+    }
+
+    /// The same sizing as `telosNumeral`, set in the Level's own face (`TelosType.levelNumeralFont`).
+    func telosLevelNumeral(_ style: TelosNumeralStyle) -> some View {
+        modifier(TelosNumeralModifier(style: style, level: true))
     }
 }
 

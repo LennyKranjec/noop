@@ -186,13 +186,16 @@ enum MetricCatalog {
         d("active_kcal", String(localized: "Active Energy"), "Effort", "kcal", "apple-health", "flame.fill", 0, nil),
 
         // ── Health / Body
+        // Weight's reads fold in the morning weigh-in (`manual-weight`), which wins its day.
         d("weight", String(localized: "Weight"), "Health", "kg", "apple-health", "scalemass", 1, nil),
         d("body_fat", String(localized: "Body Fat"), "Health", "%", "apple-health", "percent", 1, false),
         d("lean_mass", String(localized: "Lean Body Mass"), "Health", "kg", "apple-health", "figure.arms.open", 1, true),
         d("bmi", "BMI", "Health", "", "apple-health", "figure", 1, nil),
         d("stress", String(localized: "Day Stress"), "Health", "/3", "my-whoop", "gauge.with.dots.needle.50percent", 1, false),
 
-        // ── Nutrition (imported from a food-tracker CSV: calories-in alongside calories-out)
+        // ── Nutrition (imported from a food-tracker CSV: calories-in alongside calories-out). The reads
+        //    fold in the health store's live diary (`apple-health-nutrition`) for the days the CSV lacks
+        //    (`Repository.foldedSource`), so a HealthKit-only food log charts here too.
         d("calories_in", String(localized: "Calories In"), "Nutrition", "kcal", "nutrition-csv", "fork.knife", 0, nil),
         d("protein_g", String(localized: "Protein"), "Nutrition", "g", "nutrition-csv", "p.circle", 0, nil),
         d("carbs_g", String(localized: "Carbs"), "Nutrition", "g", "nutrition-csv", "c.circle", 0, nil),

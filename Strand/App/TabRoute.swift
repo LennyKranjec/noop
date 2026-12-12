@@ -40,6 +40,8 @@ enum TabRoute: Hashable {
     /// Compare and Look ahead, from Biometrics' "Go deeper" list.
     case compare
     case lookAhead
+    /// The Charge detail (Home's Charge ring). Carries the ring's own figure so the two never disagree.
+    case charge(ChargeHeroFigure)
 }
 
 // MARK: - Pushing a route onto the enclosing tab's path
@@ -132,6 +134,8 @@ extension View {
         case .habits: HabitsHubView()
         case .compare: CompareView()
         case .lookAhead: LookAheadDestination()
+        // Reads `Repository` as an environment object, like Stress and Sleep above.
+        case .charge(let figure): ChargeDetailView(figure: figure)
         }
     }
 }

@@ -121,11 +121,15 @@ final class CoachMemory: ObservableObject {
         return kept.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    /// A reply with its command lines hidden, for drawing a reply that is still streaming.
+    /// A reply with its command lines hidden, for drawing a reply that is still streaming. A complete
+    /// inline-chart line (`[[chart:hrv:30]]`, `CoachChartToken`) is not a command and stays.
     nonisolated static func hidingCommands(_ text: String) -> String {
         guard text.contains("[[") else { return text }
         return text.components(separatedBy: "\n")
-            .filter { command($0) == nil && !$0.trimmingCharacters(in: .whitespaces).hasPrefix("[[") }
+            .filter {
+                CoachChartToken.isTokenLine($0)
+                    || (command($0) == nil && !$0.trimmingCharacters(in: .whitespaces).hasPrefix("[["))
+            }
             .joined(separator: "\n")
     }
 

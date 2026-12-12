@@ -366,6 +366,9 @@ struct HydrationView: View {
                     .accessibilityLabel("\(weekdayInitial(bar.day)): \(String(format: "%.1f", HydrationGoal.litres(fromML: bar.value))) litres")
                 }
             }
+            // Tap: the same days as a scrubbable line against the daily goal.
+            .chartDetail(title: "Last 7 days", unit: "ml", target: Double(goalML), tint: StrandPalette.accent,
+                         series: history.compactMap { ChartSeriesPoint(dayKey: $0.day, value: $0.value) })
         }
     }
 

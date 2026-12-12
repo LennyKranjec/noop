@@ -230,13 +230,16 @@ struct SleepView: View {
         // refreshSeq; snaps back to the newest day and rebuilds the model so offset 0 reflects
         // the freshly-loaded blocks. (#170)
         .task(id: repo.refreshSeq) {
-            allSessions = await repo.allSleepSessions()
+            // PERF: every read lands in a local first and the screen's state is written once, below, in
+            // one synchronous block. Written after each await, it re-rendered the whole Sleep screen once
+            // per read, with each intermediate state, on every data refresh.
+            let sessions = await repo.allSleepSessions()
             // Load the learned habitual midsleep the engine used, so the main-night pick aligns to it
             // (a shift/late sleeper) instead of only the cold-start band. nil under threshold. (#547)
-            habitualMidsleepSec = await repo.habitualMidsleepSec()
+            let midsleep = await repo.habitualMidsleepSec()
             // Per-epoch motion for every block (#407), keyed by detected start. mergeDay reads only the
             // already-resolved group's entries — this just pre-fetches them all so the model build is sync.
-            motionByStart = await repo.sessionMotions(sessions: allSessions)
+            let motions = await repo.sessionMotions(sessions: sessions)
             // The Rest confidence tiers the engine persisted beside each day's score (on-device only;
             // an imported WHOOP score is WHOOP's own and carries no tier here).
             let tiers = await repo.series(key: ScoreConfidence.SeriesKey.rest,
@@ -245,6 +248,9 @@ struct SleepView: View {
             for point in tiers {
                 if let tier = ScoreConfidence.from(ordinal: point.value) { tierMap[point.day] = tier }
             }
+            allSessions = sessions
+            habitualMidsleepSec = midsleep
+            motionByStart = motions
             restTierByDay = tierMap
             nightOffset = 0
             navNight = nil
@@ -573,7 +579,8 @@ struct SleepView: View {
                               confidence: confidence,
                               word: score.map { sleepScoreWord($0) },
                               asleepMinutes: night.stages.total > 0 ? night.stages.asleep : nil,
-                              asleepText: durationText(night.stages.asleep))
+                              asleepText: durationText(night.stages.asleep),
+                              isLastNight: nightsAgo(nightOffset) == 0)
 
             if score != nil, !confidence.isSolid {
                 ConfidenceTag(confidence)
@@ -1768,6 +1775,10 @@ struct SleepView: View {
             }
             .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
             .accessibilityLabel(Text("Sleeping heart rate through the night"))
+            // Tap: the night's buckets by clock time, scrubbable.
+            .chartDetail(title: "Sleeping heart rate through the night", unit: "bpm", tint: TelosColor.heart,
+                         scale: .intraday,
+                         series: buckets.map { ChartSeriesPoint(date: Date(timeIntervalSince1970: TimeInterval($0.ts)), value: $0.bpm) })
         } else {
             Text("No heart-rate detail for this night")
                 .font(StrandFont.footnote)
@@ -2347,6 +2358,8 @@ private struct SleepRestOrbGauge: View {
     /// Asleep minutes for the no-score fallback; nil for a night with no staged minutes.
     let asleepMinutes: Double?
     let asleepText: String
+    /// False while an earlier night is browsed: its asleep time is not "last night".
+    var isLastNight: Bool = true
 
     private static let orbSize: CGFloat = 250
     private static let ringDiameter: CGFloat = 164
@@ -2387,7 +2400,7 @@ private struct SleepRestOrbGauge: View {
                             .font(TelosType.numeralFont(size: 40, weight: .light))
                             .foregroundStyle(TelosColor.textTertiary)
                     }
-                    Text("asleep last night")
+                    Text(isLastNight ? "asleep last night" : "Asleep")
                         .font(TelosType.subhead)
                         .foregroundStyle(TelosColor.textSecondary)
                 }

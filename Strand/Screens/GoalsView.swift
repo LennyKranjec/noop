@@ -70,6 +70,7 @@ struct GoalsView: View {
             .padding(.horizontal, TelosSpace.pageGutter)
             .padding(.vertical, TelosSpace.l)
         }
+        .tabBarClearance()   // ends above the floating tab bar
         .background(TelosColor.groundGradient.ignoresSafeArea())
         .navigationTitle(Text("Goals"))
         .sheet(item: $editing) { target in
@@ -363,8 +364,12 @@ struct GoalEditorSheet: View {
                 }
                 .disabled(existing != nil)
                 if let c = source.current(metric) {
-                    Text("Now: " + metric.formatWithUnit(c.value)
-                         + (source.currentIsLive(metric) ? "" : " (week of " + c.weekStart + ")"))
+                    // A Level waiting for today's night is the last scored day's.
+                    let pending: Bool = LevelBarModel.shared.trend?.pendingToday == true
+                    let when: String = source.currentIsLive(metric)
+                        ? (pending ? " (last scored day)" : "")
+                        : " (week of " + c.weekStart + ")"
+                    Text("Now: " + metric.formatWithUnit(c.value) + when)
                         .font(TelosType.footnote)
                         .foregroundStyle(TelosColor.textSecondary)
                 } else {

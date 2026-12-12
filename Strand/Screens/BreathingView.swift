@@ -1482,6 +1482,9 @@ struct BreathPreRmssdTrendCard: View {
                                                color: TelosColor.rest)
                             .frame(height: 28)
                             .accessibilityHidden(true)
+                            // Tap: every week's median, dated by the week's Monday.
+                            .chartDetail(title: "Before-session HRV", unit: "ms", tint: TelosColor.rest,
+                                         series: weeks.compactMap { ChartSeriesPoint(dayKey: $0.weekStart, value: $0.medianMs) })
                     }
                     Text("The quiet reading before each breathing session, as a weekly median. It describes, it is not a target.")
                         .font(TelosType.caption)

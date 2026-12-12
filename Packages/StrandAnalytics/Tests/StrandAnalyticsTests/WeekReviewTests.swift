@@ -12,8 +12,9 @@ final class WeekReviewTests: XCTestCase {
     private let start = "2026-09-21"   // Monday
     private func add(_ d: String, _ n: Int) -> String { WeeklyDigestEngine.addDays(d, n) }
 
-    private func plan(aerobic: Double? = 140, strength: Int = 1, steps: Double? = nil) -> WeekPlan {
-        WeekPlan(version: 1, weekStart: start, decidedOn: start, type: .build, reasons: [], baselineMvpa: 120,
+    private func plan(aerobic: Double? = 140, strength: Int = 1, steps: Double? = nil,
+                      type: WeekType = .build) -> WeekPlan {
+        WeekPlan(version: 1, weekStart: start, decidedOn: start, type: type, reasons: [], baselineMvpa: 120,
                  validBaselineWeeks: 4, chronicLoad: nil, lastWeekLoad: nil, monotony: nil, aerobicTarget: aerobic,
                  hardSessionTarget: 0, hardSessionOptional: false,
                  strength: StrengthTarget(minSessions: strength, maxSessions: strength, holdLoads: false,
@@ -46,6 +47,17 @@ final class WeekReviewTests: XCTestCase {
 
         let plain = WeekReview.planVsDone(plan: plan(), days: days, guidanceByDay: [:], liftDataFresh: true)
         XCTAssertEqual(status(plain, .aerobic), .missed, "without the easy days the same week is a miss")
+    }
+
+    func testEasyWeekIsReviewedAgainstItsReducedTarget() {
+        // An easy week guides every day "easy"; its reduced target (84 min) must still be the yardstick.
+        let days = week([12, 12, 12, 12, 12, 12, 12], strengthOn: [2])
+        let allEasy = Dictionary(uniqueKeysWithValues: (0..<7).map { (add(start, $0), DayGuidance.Kind.easy) })
+        let r = WeekReview.planVsDone(plan: plan(aerobic: 84, type: .easy), days: days, guidanceByDay: allEasy,
+                                      liftDataFresh: true)
+        XCTAssertEqual(status(r, .aerobic), .met)
+        XCTAssertEqual(r.first { $0.component == .aerobic }?.effectiveTarget ?? -1, 84, accuracy: 1e-9)
+        XCTAssertEqual(status(r, .strength), .met)
     }
 
     func testStatusBands() {

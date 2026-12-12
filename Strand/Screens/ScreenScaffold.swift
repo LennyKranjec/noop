@@ -64,6 +64,7 @@ struct ScreenScaffold<Content: View, Trailing: View>: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             #endif
         }
+        .tabBarClearance()
         #if os(iOS)
         // #697: stop a vertical scroll from drifting/bouncing the screen left-right. `.basedOnSize` only
         // permits horizontal bounce when content genuinely overflows the width (it does not here, the column
@@ -314,4 +315,41 @@ private struct ReloadTaskModifier<ID: Equatable>: ViewModifier {
             if !Task.isCancelled { lastRun = Stamp(id: id, at: Date()) }
         }
     }
+}
+
+
+// MARK: - Room for the floating tab bar
+
+/// How much of a tab's bottom the floating tab bar covers. The iOS tab shell sets it on each tab's stack (0 on
+/// the Coach, which is padded physically, and while the keyboard is up); 0 everywhere else, so macOS, sheets
+/// opened outside a tab and previews are untouched.
+private struct TelosTabBarClearanceKey: EnvironmentKey {
+    static let defaultValue: CGFloat = 0
+}
+
+extension EnvironmentValues {
+    var telosTabBarClearance: CGFloat {
+        get { self[TelosTabBarClearanceKey.self] }
+        set { self[TelosTabBarClearanceKey.self] = newValue }
+    }
+}
+
+/// Lets a scroll view's content end above the floating tab bar while the view itself still runs beneath it
+/// (owner, 2026-12: "no tab scrolls all the way down"). A bottom safe-area inset on each tab's stack never
+/// reached the scroll views inside it, so the room is given on the scroll view itself.
+private struct TabBarClearanceModifier: ViewModifier {
+    @Environment(\.telosTabBarClearance) private var clearance
+
+    func body(content: Content) -> some View {
+        #if os(iOS)
+        content.safeAreaPadding(.bottom, clearance)
+        #else
+        content
+        #endif
+    }
+}
+
+extension View {
+    /// Room at the end of this scroll view for the floating tab bar, when it is shown over it.
+    func tabBarClearance() -> some View { modifier(TabBarClearanceModifier()) }
 }

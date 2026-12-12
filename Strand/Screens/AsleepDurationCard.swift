@@ -68,6 +68,10 @@ struct AsleepDurationCard: View {
                                    height: NoopMetrics.chartHeight,
                                    valueFormat: { String(format: "%.1f h", $0) },
                                    accessibilityLabel: String(localized: "Hours asleep trend"))
+                            // Tap: the same nights, scrubbable, against the typical night.
+                            .chartDetail(title: "Hours asleep", unit: "h", decimals: 1, target: avg,
+                                         tint: StrandPalette.restColor,
+                                         series: ChartSeriesPoint.fromUTCDays(pts))
                     } else {
                         Self.sparsePlaceholder
                     }

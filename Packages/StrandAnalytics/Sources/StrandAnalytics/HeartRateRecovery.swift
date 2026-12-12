@@ -29,7 +29,8 @@ public enum HeartRateRecovery {
         }
     }
 
-    /// Zone 3 starts at 70% HRmax in NOOP's display-zone model.
+    /// 70 % of HRmax — the old %HRmax zone-3 edge. The display zones are now %HRR (`HRZones`), so this gate
+    /// sits below today's zone 3; kept as the eligibility line until the owner decides otherwise.
     public static let eligibilityFractionOfMaxHR = 0.70
     /// The high-intensity effort must be sustained, not a single optical spike.
     public static let minimumHighIntensitySeconds = 120
