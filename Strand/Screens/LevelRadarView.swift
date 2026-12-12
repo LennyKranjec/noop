@@ -338,7 +338,7 @@ private struct LevelWebShape: Shape {
 /// The level strip's pentagon, large, where the orb used to be (owner, 2026-12-03).
 ///
 /// THE SAME SHAPE AS THE STRIP'S, with everything that is not the shape left out: no plate, no spokes,
-/// one soft shadow under the web, and NO NUMBER — Home prints the level beside it, and the owner asked not to see it twice. Two thin
+/// a shadow and a faint glow under the web, and NO NUMBER — Home prints the level beside it, and the owner asked not to see it twice. Two thin
 /// rings (half, and the wearer's own 100), the filled web, one dot and one symbol per part, and under each symbol how
 /// that part moved against the week before (`LevelPartTrend`). A part with no data is a hollow dot in the centre with
 /// a dimmed symbol, never a middle value, and has no trend.
@@ -373,8 +373,20 @@ struct LevelPentagonHero: View {
                 ring(side: radius * 2 / CGFloat(divisor), strong: true)
                 ring(side: radius / CGFloat(divisor), strong: false)
                 if hasWeb {
-                    // A SOFT SHADOW UNDER THE WEB (owner, 2026-12: "a little shadow, a bit more 3D"). One shadow on
-                    // the web as a whole, cast down and slightly dark; it is drawn again only while the web opens.
+                    // THE WEB LIFTED OFF THE GROUND (owner, 2026-12: "a little shadow, a bit more 3D"; the first,
+                    // black one vanished on the dark ground). Two layers under the web, both from an OPAQUE copy of
+                    // its shape so the translucent fill does not thin them: a dark drop cast down, and a faint tint
+                    // glow beneath it that reads on a near-black ground. Static; redrawn only while the web opens.
+                    LevelWebShape(reach: reach, radius: radius, reveal: reveal)
+                        .fill(TelosColor.mint.opacity(0.30))
+                        .blur(radius: 14)
+                        .offset(y: 10)
+                        .accessibilityHidden(true)
+                    LevelWebShape(reach: reach, radius: radius, reveal: reveal)
+                        .fill(Color.black.opacity(0.75))
+                        .blur(radius: 6)
+                        .offset(y: 7)
+                        .accessibilityHidden(true)
                     ZStack {
                         LevelWebShape(reach: reach, radius: radius, reveal: reveal)
                             .fill(LinearGradient(colors: [TelosColor.mint.opacity(0.34), TelosColor.mint.opacity(0.10)],
@@ -382,8 +394,6 @@ struct LevelPentagonHero: View {
                         LevelWebShape(reach: reach, radius: radius, reveal: reveal)
                             .stroke(TelosColor.mint, style: StrokeStyle(lineWidth: 2, lineJoin: .round))
                     }
-                    .compositingGroup()
-                    .shadow(color: Color.black.opacity(0.55), radius: 7, x: 0, y: 6)
                 }
                 ForEach(Array(radarParts.enumerated()), id: \.offset) { i, part in
                     let measured = scores[i] != nil
