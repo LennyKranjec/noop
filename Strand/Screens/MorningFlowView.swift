@@ -13,7 +13,9 @@ import WhoopStore
 //   2. The night, as four-option questions (`DreamQuestions`).
 //   3. The daily brief: the level the day starts on; Rest and Charge; the night's key figures against
 //      yesterday's; a written brief — light, and how to shape the day; and the gate's checklist.
-//   4. The day's gear: Steady, Push or Relentless, which sets the day's quest targets
+//   4. Today's weight, skippable.
+//   5. The life in weeks: the days left to the average German life expectancy, and one dot per week.
+//   6. The day's gear: Steady, Push or Relentless, which sets the day's quest targets
 //      (`QuestDifficulty`), with the level still on screen.
 //
 // THE BRIEF DOES NOT LET GO UNTIL THE NIGHT IS IN. Its continue control is gated on `MorningGate`:
@@ -320,6 +322,253 @@ private struct RepeatingWeightNudge: View {
     }
 }
 
+// MARK: - Life in weeks
+
+/// The life in weeks (owner, 2026-12), after the weigh-in: the days left to the average life expectancy
+/// in Germany (`LifeInWeeks`), counted down from the figure seen last time, and every week of the life as
+/// one dot. German copy, as asked. Without a date of birth it says where to enter one and shows no number.
+private struct MorningLifeWeeksView: View {
+    let step: Int
+    let total: Int
+    let onDone: () -> Void
+
+    @EnvironmentObject private var profile: ProfileStore
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    /// Computed once on appear; nil until then, and for good without a date of birth.
+    @State private var snapshot: LifeInWeeks.Snapshot? = nil
+    /// The remaining-days figure on screen: the one seen last time, then today's.
+    @State private var shown = 0
+    @State private var started = false
+    @State private var countdown: Task<Void, Never>? = nil
+
+    /// Today's figure and its day, so the next morning's count starts where this one ended.
+    private static let lastValueKey = "morning.lifeWeeks.lastRemaining"
+    private static let lastDayKey = "morning.lifeWeeks.lastDay"
+    /// One short count, never looping (the §2.1 settle budget).
+    private static let countDuration: Double = TelosMotion.settleBudget
+    /// Lets the page swap finish before the count starts.
+    private static let countDelayNanos: UInt64 = 350_000_000
+    private static let numeralSize: CGFloat = 64
+    private static let overline = "DEIN LEBEN IN WOCHEN"
+    private static let missingNote = "Trage dein Geburtsdatum unter Einstellungen \u{2192} Profil ein, um deine Lebenswochen zu sehen."
+
+    var body: some View {
+        VStack(spacing: 0) {
+            MorningProgress(step: step, total: total)
+                .padding(.top, TelosSpace.m)
+            if let snapshot {
+                header(snapshot)
+                    .padding(.top, TelosSpace.xl)
+                // The grid fills the space left and scrolls inside it when it is taller.
+                GeometryReader { geo in
+                    ScrollView(.vertical, showsIndicators: false) {
+                        LifeWeeksGrid(totalWeeks: snapshot.totalWeeks, weeksLived: snapshot.weeksLived,
+                                      currentWeek: snapshot.currentWeekIndex, width: geo.size.width)
+                            .equatable()
+                    }
+                }
+                .padding(.top, TelosSpace.l)
+            } else {
+                Spacer(minLength: TelosSpace.l)
+                VStack(spacing: TelosSpace.l) {
+                    DiagOverline(verbatim: Self.overline)
+                    if !profile.dateOfBirthIsSet {
+                        Text(verbatim: Self.missingNote)
+                            .font(TelosType.callout)
+                            .foregroundStyle(TelosColor.diagMuted)
+                            .multilineTextAlignment(.center)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                .frame(maxWidth: .infinity)
+                Spacer(minLength: TelosSpace.l)
+            }
+            DiagPrimaryButton(title: "Weiter", enabled: true) { onDone() }
+                .padding(.top, TelosSpace.l)
+                .padding(.bottom, TelosSpace.m)
+        }
+        .padding(.horizontal, TelosSpace.xl)
+        .onAppear { start() }
+        .onDisappear { countdown?.cancel() }
+    }
+
+    /// The figure, what it is measured against, and the weeks in one line.
+    private func header(_ s: LifeInWeeks.Snapshot) -> some View {
+        VStack(spacing: TelosSpace.s) {
+            DiagOverline(verbatim: Self.overline)
+            VStack(spacing: TelosSpace.xs) {
+                Text(verbatim: LifeWeeksFormat.integer(shown))
+                    .font(TelosType.levelNumeralFont(size: Self.numeralSize))
+                    .foregroundStyle(TelosColor.diagText)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.6)
+                    .contentTransition(.numericText(countsDown: true))
+                Text(verbatim: "verbleibende Tage \u{00B7} \u{00D8}-Lebenserwartung in Deutschland ("
+                     + LifeWeeksFormat.years(s.expectancyYears) + " J.)")
+                    .font(TelosType.caption)
+                    .foregroundStyle(TelosColor.diagMuted)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .accessibilityElement(children: .combine)
+            Text(verbatim: statsLine(s))
+                .font(TelosType.caption)
+                .monospacedDigit()
+                .foregroundStyle(TelosColor.diagText)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.top, TelosSpace.xs)
+        }
+        .frame(maxWidth: .infinity)
+    }
+
+    /// "1.612 Wochen gelebt · 2.633 Wochen übrig · 38 % deines Lebens".
+    private func statsLine(_ s: LifeInWeeks.Snapshot) -> String {
+        let percent = Int((s.fractionLived * 100).rounded())
+        return LifeWeeksFormat.integer(s.weeksLived) + " Wochen gelebt \u{00B7} "
+            + LifeWeeksFormat.integer(s.weeksRemaining) + " Wochen \u{00FC}brig \u{00B7} "
+            + String(percent) + " % deines Lebens"
+    }
+
+    /// Computes the page once, saves today's figure, and runs the one count from the last-seen figure.
+    private func start() {
+        guard !started else { return }
+        started = true
+        guard profile.dateOfBirthIsSet else { return }
+        let now = Date()
+        let snap = LifeInWeeks.snapshot(birth: profile.dateOfBirth, sex: profile.sex, today: now)
+        let target = snap.daysRemaining
+        let todayKey = Repository.localDayKey(now)
+        let defaults = UserDefaults.standard
+        let from = LifeInWeeks.countdownStart(target: target,
+                                              lastValue: defaults.object(forKey: Self.lastValueKey) as? Int,
+                                              lastDayKey: defaults.string(forKey: Self.lastDayKey),
+                                              todayKey: todayKey)
+        snapshot = snap
+        // Saved as soon as it is on screen, so a quick "Weiter" still counts as seen.
+        defaults.set(target, forKey: Self.lastValueKey)
+        defaults.set(todayKey, forKey: Self.lastDayKey)
+        guard from != target else {
+            shown = target
+            return
+        }
+        // Reduce Motion: today's figure at once, the tick still marks the change.
+        guard !reduceMotion else {
+            shown = target
+            TelosHaptics.play(.settle)
+            return
+        }
+        shown = from
+        let duration = Self.countDuration
+        countdown = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: Self.countDelayNanos)
+            guard !Task.isCancelled else { return }
+            withAnimation(.easeInOut(duration: duration)) { shown = target }
+            try? await Task.sleep(nanoseconds: UInt64(duration * 1_000_000_000))
+            guard !Task.isCancelled else { return }
+            TelosHaptics.play(.settle)
+        }
+    }
+}
+
+/// German number formats for the life-in-weeks page: "29.713", "79,1", "81,35".
+private enum LifeWeeksFormat {
+    private static let grouped: NumberFormatter = {
+        let f = NumberFormatter()
+        f.locale = Locale(identifier: "de_DE")
+        f.numberStyle = .decimal
+        f.maximumFractionDigits = 0
+        return f
+    }()
+    private static let decimal: NumberFormatter = {
+        let f = NumberFormatter()
+        f.locale = Locale(identifier: "de_DE")
+        f.numberStyle = .decimal
+        f.minimumFractionDigits = 1
+        f.maximumFractionDigits = 2
+        return f
+    }()
+
+    static func integer(_ n: Int) -> String { grouped.string(from: NSNumber(value: n)) ?? String(n) }
+    static func years(_ y: Double) -> String { decimal.string(from: NSNumber(value: y)) ?? String(y) }
+}
+
+/// Every week of the life as one dot, 52 to a row and one row per year of age, drawn in ONE `Canvas`
+/// (thousands of dots, so no view per dot). Lived weeks are the accent, muted; the week in progress is the
+/// full accent and a little larger, static; the rest a dim fill. Every tenth year gets a little more
+/// space above it and its age at the left. Equatable, so it redraws only when the size or counts change.
+private struct LifeWeeksGrid: View, Equatable {
+    let totalWeeks: Int
+    let weeksLived: Int
+    let currentWeek: Int
+    let width: CGFloat
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.totalWeeks == rhs.totalWeeks && lhs.weeksLived == rhs.weeksLived
+            && lhs.currentWeek == rhs.currentWeek && lhs.width == rhs.width
+    }
+
+    private static let columns = LifeInWeeks.weeksPerRow
+    /// Room at the left for the decade ages ("10" … "80").
+    private static let labelWidth: CGFloat = 20
+    /// Dot diameters as shares of the cell pitch.
+    private static let dotShare: CGFloat = 0.7
+    private static let currentShare: CGFloat = 0.95
+    /// The extra space above every tenth row, as a share of the pitch.
+    private static let decadeGapShare: CGFloat = 0.8
+
+    private var rows: Int { max(1, (totalWeeks + Self.columns - 1) / Self.columns) }
+    private var pitch: CGFloat { max(1, (width - Self.labelWidth) / CGFloat(Self.columns)) }
+    private var height: CGFloat { rowTop(rows - 1) + pitch }
+
+    var body: some View {
+        let livedColor = TelosColor.diagSignal.opacity(TelosOpacity.disabled)
+        let currentColor = TelosColor.diagSignal
+        Canvas { ctx, _ in draw(&ctx, lived: livedColor, current: currentColor) }
+            .frame(width: max(0, width), height: height)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(Text(verbatim: accessibilityText))
+    }
+
+    private var accessibilityText: String {
+        "Du hast " + LifeWeeksFormat.integer(weeksLived) + " von " + LifeWeeksFormat.integer(totalWeeks)
+            + " Wochen gelebt"
+    }
+
+    /// The top of a row: one pitch per row, plus the extra gap before every tenth year.
+    private func rowTop(_ row: Int) -> CGFloat {
+        CGFloat(row) * pitch + CGFloat(row / 10) * pitch * Self.decadeGapShare
+    }
+
+    /// The square a week's dot of the given share sits in, centred in its cell.
+    private func cell(_ index: Int, share: CGFloat) -> CGRect {
+        let d = pitch * share
+        let x = Self.labelWidth + CGFloat(index % Self.columns) * pitch + (pitch - d) / 2
+        let y = rowTop(index / Self.columns) + (pitch - d) / 2
+        return CGRect(x: x, y: y, width: d, height: d)
+    }
+
+    private func draw(_ ctx: inout GraphicsContext, lived: Color, current: Color) {
+        guard totalWeeks > 0, width > Self.labelWidth else { return }
+        // Two paths, two fills: the whole grid in a couple of draw calls.
+        var livedPath = Path()
+        var restPath = Path()
+        for index in 0..<totalWeeks where index != currentWeek {
+            let rect = cell(index, share: Self.dotShare)
+            if index < weeksLived { livedPath.addEllipse(in: rect) } else { restPath.addEllipse(in: rect) }
+        }
+        ctx.fill(restPath, with: .color(TelosColor.diagLine))
+        ctx.fill(livedPath, with: .color(lived))
+        if currentWeek >= 0, currentWeek < totalWeeks {
+            ctx.fill(Path(ellipseIn: cell(currentWeek, share: Self.currentShare)), with: .color(current))
+        }
+        for age in stride(from: 10, to: rows, by: 10) {
+            ctx.draw(Text(verbatim: String(age)).font(TelosType.scaleNumber).foregroundColor(TelosColor.diagMuted),
+                     at: CGPoint(x: Self.labelWidth - TelosSpace.xs, y: rowTop(age) + pitch / 2), anchor: .trailing)
+        }
+    }
+}
+
 // MARK: - The flow
 
 struct MorningFlowView: View {
@@ -343,11 +592,13 @@ struct MorningFlowView: View {
     @State private var selection: Int?
 
     private var questions: [DreamQuestion] { DreamQuestions.all }
-    /// Dream, questions, brief, the weigh-in, the day's gear.
-    private var total: Int { questions.count + 4 }
-    private var briefStep: Int { total - 3 }
+    /// Dream, questions, brief, the weigh-in, life in weeks, the day's gear.
+    private var total: Int { questions.count + 5 }
+    private var briefStep: Int { total - 4 }
     /// The morning weigh-in (owner, 2026-12): right after the brief, one number, skippable.
-    private var weightStep: Int { total - 2 }
+    private var weightStep: Int { total - 3 }
+    /// Life in weeks (owner, 2026-12): after the weigh-in, before the gear.
+    private var lifeStep: Int { total - 2 }
     private var isBrief: Bool { step == briefStep }
     /// The last page: the three gears. NOT where the flow ends by itself — `onDone` runs when one is
     /// picked, so the day always leaves here with a gear set or with the wearer having said "not today".
@@ -373,6 +624,11 @@ struct MorningFlowView: View {
                 .transition(.opacity)
             } else if step == weightStep {
                 MorningWeightView(step: step, total: total) {
+                    withAnimation(pageAnimation) { step = lifeStep }
+                }
+                .transition(.opacity)
+            } else if step == lifeStep {
+                MorningLifeWeeksView(step: step, total: total) {
                     withAnimation(pageAnimation) { step = total - 1 }
                 }
                 .transition(.opacity)

@@ -33,6 +33,7 @@ enum AppChangelog {
                 "**Body clock** reads your usual wake time from two weeks of nights, not one session.",
                 "**VO₂max test history** across all tests, and reminders that keep coming.",
                 "**Sundays:** a week in review in the morning brief. The Learn tab is paused for now.",
+                "**Your life in weeks** in the morning: every week so far and every week left as a dot, and the days remaining counting down by one.",
             ]
         ),
         Release(
