@@ -368,7 +368,11 @@ final class TelosHapticEngine {
             created.resetHandler = { [weak created] in
                 DispatchQueue.main.async { try? created?.start() }
             }
-            created.stoppedHandler = { [weak self] _ in
+            created.stoppedHandler = { [weak self] reason in
+                // An idle auto-shutdown keeps the engine: it restarts itself on the next player. Dropping it
+                // made the next tap after a pause build and start a new engine synchronously (a hitch).
+                // If a restart ever fails, `play` drops it and falls back, as before.
+                guard reason != .idleTimeout else { return }
                 DispatchQueue.main.async { self?.engine = nil }
             }
             try created.start()

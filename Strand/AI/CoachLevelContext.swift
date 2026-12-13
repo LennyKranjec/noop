@@ -117,3 +117,139 @@ enum CoachLevelContext {
         return s
     }
 }
+
+// MARK: - The level's history
+
+/// One ledger day, reduced to what the history block prints. Plain values, so it crosses actors.
+struct CoachLevelDay: Sendable {
+    let day: String
+    let level: Double
+    let parts: [LevelPart: Double]
+}
+
+/// The history block's two forms.
+struct CoachLevelHistoryBlock: Sendable {
+    let full: String
+    let short: String
+}
+
+/// THE LEVEL'S COURSE, for the chat. Read from the ledger, the same frozen days the strip, the timeline and
+/// the inline `level` chart show, so text and chart agree. Last 30 days, weekly medians for the 12 weeks
+/// before, the best day, the first day and the 7/30/90-day means. Pure apart from `read`.
+enum CoachLevelHistory {
+    static let blockName = "the level history"
+    static let dailyDays = 30
+    static let shortDays = 14
+    static let weeks = 12
+    /// Parts in weight order, as printed.
+    static let partOrder: [LevelPart] = [.heart, .sleep, .muscle, .lungs, .focus]
+
+    /// Told in the chat's system prompt (with data access), so the model looks for the block.
+    static let promptNote = "LEVEL HISTORY: the data context carries a LEVEL HISTORY block (each day's frozen "
+        + "level and its five parts, weekly medians before that, the personal best, the first day and the "
+        + "7/30/90-day means). Answer questions about how the level developed from it and cite dates; do not "
+        + "say the history is unavailable while it is there. Its chart key is level."
+
+    /// Every written day through `today`, oldest first. The ledger is lock-guarded: any thread.
+    static func read(through today: String) -> [CoachLevelDay] {
+        LevelLedger.shared.entries(from: "0000-01-01", through: today).compactMap { f -> CoachLevelDay? in
+            guard f.level.isFinite else { return nil }
+            var parts: [LevelPart: Double] = [:]
+            for p in f.parts {
+                if let s = p.score, s.isFinite { parts[p.part] = s }
+            }
+            return CoachLevelDay(day: f.day, level: f.level, parts: parts)
+        }
+    }
+
+    /// Both forms, or nil while nothing has been written.
+    static func block(_ days: [CoachLevelDay], today: String) -> CoachLevelHistoryBlock? {
+        guard let first = days.first, let todayDate = noon(today) else { return nil }
+        var byDay: [String: CoachLevelDay] = [:]
+        for d in days { byDay[d.day] = d }
+        let calendar = Calendar.current
+        /// The day key `offset` days before today.
+        func keyBack(_ offset: Int) -> String {
+            guard let d = calendar.date(byAdding: .day, value: -offset, to: todayDate) else { return today }
+            return dayKey(d, calendar: calendar)
+        }
+        func n(_ v: Double?) -> String {
+            guard let v else { return "—" }
+            return String(Int(v.rounded()))
+        }
+        func partsText(_ value: (LevelPart) -> Double?) -> String {
+            partOrder.map { "\($0.rawValue) \(n(value($0)))" }.joined(separator: " ")
+        }
+        func line(_ day: String) -> String {
+            guard let d = byDay[day] else { return "\(day) L — (no level written)" }
+            return "\(day) L \(n(d.level)) | " + partsText { d.parts[$0] }
+        }
+        func mean(_ span: Int) -> String {
+            let values = (0..<span).compactMap { byDay[keyBack($0)]?.level }
+            guard !values.isEmpty else { return "\(span)d —" }
+            let m = values.reduce(0, +) / Double(values.count)
+            return "\(span)d \(n(m)) (\(values.count) days)"
+        }
+        func dailyLines(_ count: Int) -> [String] {
+            (0..<count).reversed().map { keyBack($0) }.filter { $0 >= first.day }.map { line($0) }
+        }
+
+        var weekly: [String] = []
+        for k in (0..<weeks).reversed() {
+            let newest = dailyDays + 7 * k
+            let from = keyBack(newest + 6)
+            let to = keyBack(newest)
+            guard to >= first.day else { continue }
+            let rows = (newest...(newest + 6)).compactMap { byDay[keyBack($0)] }
+            if rows.isEmpty {
+                weekly.append("\(from)..\(to) no level written")
+                continue
+            }
+            let level = n(median(rows.map { $0.level }))
+            let parts = partsText { p in median(rows.compactMap { $0.parts[p] }) }
+            weekly.append("\(from)..\(to) L \(level) | \(parts) (\(rows.count) days)")
+        }
+
+        let best = days.max(by: { $0.level < $1.level }) ?? first
+        let head = "LEVEL HISTORY (the frozen daily levels the app shows, rounded; parts are scores, 50 = their "
+            + "own average; — = not measured). Use it for questions about how the level developed.\n"
+        let means = "Means up to \(today): " + [7, 30, 90].map { mean($0) }.joined(separator: ", ") + ".\n"
+        var full = head + "Last \(dailyDays) days, oldest first:\n" + dailyLines(dailyDays).joined(separator: "\n") + "\n"
+        if !weekly.isEmpty {
+            full += "Weekly medians, the \(weeks) weeks before that, oldest first:\n" + weekly.joined(separator: "\n") + "\n"
+        }
+        full += "Personal best: L \(n(best.level)) on \(best.day). First written day: \(first.day).\n" + means
+        let short = head + "Last \(shortDays) days, oldest first:\n"
+            + dailyLines(shortDays).joined(separator: "\n") + "\n" + means
+        return CoachLevelHistoryBlock(full: full, short: short)
+    }
+
+    static func median(_ values: [Double]) -> Double? {
+        guard !values.isEmpty else { return nil }
+        let s = values.sorted()
+        let m = s.count / 2
+        return s.count % 2 == 0 ? (s[m - 1] + s[m]) / 2 : s[m]
+    }
+
+    /// "yyyy-MM-dd" in the given calendar (the ledger's key format).
+    static func dayKey(_ date: Date, calendar: Calendar) -> String {
+        let c = calendar.dateComponents([.year, .month, .day], from: date)
+        func pad(_ v: Int, _ width: Int) -> String {
+            let s = String(v)
+            return String(repeating: "0", count: max(0, width - s.count)) + s
+        }
+        return pad(c.year ?? 0, 4) + "-" + pad(c.month ?? 0, 2) + "-" + pad(c.day ?? 0, 2)
+    }
+
+    /// Local noon of a "yyyy-MM-dd" key, so no DST shift moves it onto a neighbouring day.
+    static func noon(_ key: String) -> Date? {
+        let parts = key.prefix(10).split(separator: "-")
+        guard parts.count == 3, let y = Int(parts[0]), let m = Int(parts[1]), let d = Int(parts[2]) else { return nil }
+        var c = DateComponents()
+        c.year = y
+        c.month = m
+        c.day = d
+        c.hour = 12
+        return Calendar.current.date(from: c)
+    }
+}

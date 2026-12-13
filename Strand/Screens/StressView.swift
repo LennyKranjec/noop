@@ -151,8 +151,13 @@ struct StressView: View {
     private static let sectionSpacingTopUp: CGFloat = max(0, NoopMetrics.sectionSpacing - 20)
 
     private func load() async {
-        storedSeries = await repo.series(key: "stress", source: "my-whoop")
-        loaded = true
+        // Written only when it moved: a reload on a return to Focus that finds the same series must not
+        // re-render the whole screen.
+        let series = await repo.series(key: "stress", source: "my-whoop")
+        if !series.elementsEqual(storedSeries, by: { $0.day == $1.day && $0.value == $1.value }) {
+            storedSeries = series
+        }
+        if !loaded { loaded = true }
         rebuildModelIfNeeded()
         await loadDaytime()
     }

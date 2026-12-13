@@ -22,7 +22,9 @@ struct BedroomClimateTileView: View {
                 }
             }
             .buttonStyle(.plain)
-            .task {
+            // `reloadTask`: not a fresh sensor read (a cloud call or a 10 s scan) on every switch back to
+            // Home. The shell polls the sensor every ten minutes regardless.
+            .reloadTask(id: 0) {
                 await RoomClimatePlan.refreshTypical(repo: repo)
                 await climate.refresh()
             }

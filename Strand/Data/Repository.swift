@@ -3166,8 +3166,18 @@ final class Repository: ObservableObject {
 
         // Layer 3: merged daily column for keys that have one. `self.days` is the published
         // imported ∪ computed daily cache (parameter `days` is the lookback window, not this).
+        // PERF: Rest's engine inputs read once for the walk; per day they re-copied the debt dictionary
+        // on the main actor (quadratic in history). Same values as `dailyColumn`.
+        let restInputs: AnalyticsEngine.Rest.EngineInputs? =
+            key == "sleep_performance" ? AnalyticsEngine.Rest.EngineInputs() : nil
         for d in self.days where byDay[d.day] == nil {
-            if let v = Self.dailyColumn(key: key, day: d) { byDay[d.day] = v }
+            let column: Double?
+            if let restInputs {
+                column = restInputs.composite(daily: d)
+            } else {
+                column = Self.dailyColumn(key: key, day: d)
+            }
+            if let v = column { byDay[d.day] = v }
         }
         // Layer 2: computed metricSeries (covers sleep_performance, which has no daily column). UNION the
         // active strap's computed sibling + the canonical computed sibling (canonical first so the active

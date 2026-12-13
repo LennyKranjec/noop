@@ -441,8 +441,12 @@ final class CoachReplyCache: @unchecked Sendable {
     static let shared = CoachReplyCache()
 
     private final class Entry {
+        let text: String
         let reply: CoachParsedReply
-        init(_ reply: CoachParsedReply) { self.reply = reply }
+        init(_ text: String, _ reply: CoachParsedReply) {
+            self.text = text
+            self.reply = reply
+        }
     }
 
     private let cache = NSCache<NSString, Entry>()
@@ -451,10 +455,12 @@ final class CoachReplyCache: @unchecked Sendable {
 
     func reply(id: UUID, text: String, streaming: Bool) -> CoachParsedReply {
         if streaming { return CoachReplyFormat.parse(text, streaming: true) }
-        let key = NSString(string: "\(id.uuidString)|\(text.utf8.count)|\(text.hashValue)")
-        if let hit = cache.object(forKey: key) { return hit.reply }
+        // PERF: keyed by id + UTF-8 length (O(1)), not a hash of the whole reply per render. The stored
+        // text is compared on a hit, which is a storage-identity check when nothing changed.
+        let key = NSString(string: "\(id.uuidString)|\(text.utf8.count)")
+        if let hit = cache.object(forKey: key), hit.text == text { return hit.reply }
         let parsed = CoachReplyFormat.parse(text, streaming: false)
-        cache.setObject(Entry(parsed), forKey: key)
+        cache.setObject(Entry(text, parsed), forKey: key)
         return parsed
     }
 }

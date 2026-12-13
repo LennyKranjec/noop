@@ -151,7 +151,10 @@ public struct TrendChart: View {
         dateFormat: @escaping (Date) -> String = { TrendChart.defaultDateString($0) },
         accessibilityLabel: String? = nil,
         nowCapColor: Color? = nil,
-        yDomain: ClosedRange<Double>? = nil
+        yDomain: ClosedRange<Double>? = nil,
+        // A smaller drawn-vertex budget for a card-size chart (nil = the default). Only the MARKS are
+        // thinned (min/max per bucket); scrub, now-cap, mean and VoiceOver still read every point.
+        maxPlottedPoints: Int? = nil
     ) {
         let sorted = points.sorted { $0.date < $1.date }
         self.points = sorted
@@ -175,8 +178,10 @@ public struct TrendChart: View {
 
         // The point set handed to the marks: full resolution up to the threshold, else min/max-bucketed
         // to ~the plot pixel width (pixel-identical line, far fewer GPU vertices). Computed once here.
-        self.displayPoints = ChartDownsample.minMaxBucketed(sorted, threshold: ChartDownsample.markThreshold,
-                                                            targetCount: ChartDownsample.targetVertices)
+        // With `maxPlottedPoints`, a series at or under the budget is drawn whole, a longer one thinned to it.
+        let budget: Int? = maxPlottedPoints.map { Swift.max(4, Swift.min($0, ChartDownsample.targetVertices)) }
+        self.displayPoints = ChartDownsample.minMaxBucketed(sorted, threshold: budget ?? ChartDownsample.markThreshold,
+                                                            targetCount: budget ?? ChartDownsample.targetVertices)
 
         // VoiceOver one-liner: count + mean + range — formatted with the SAME valueFormat the
         // tooltip uses, so units match. Computed once here, not per render.

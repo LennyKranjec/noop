@@ -462,7 +462,8 @@ final class AICoachEngine: ObservableObject {
     var chatSystemPrompt: String {
         // Reminders are not biometric data, so they ride with or without data access.
         let styled = Self.withMobileFormatting(systemPrompt) + "\n\n" + CoachReminderStore.shared.promptSection()
-        return dataConsent ? Self.withChartTokens(styled) : styled
+        // With data access the context carries the level history block; the model is told it is there.
+        return dataConsent ? Self.withChartTokens(styled) + "\n\n" + CoachLevelHistory.promptNote : styled
     }
 
     /// The system prompt a request actually goes out with: the framing (the wearer's, or a one-shot
@@ -519,6 +520,7 @@ final class AICoachEngine: ObservableObject {
             } else {
                 UserDefaults.standard.set(newValue, forKey: Self.systemPromptKey)
             }
+            estimateBaseCache = nil
             objectWillChange.send()
         }
     }
@@ -534,6 +536,7 @@ final class AICoachEngine: ObservableObject {
     /// Restore the built-in system prompt by clearing the stored override.
     func resetSystemPrompt() {
         UserDefaults.standard.removeObject(forKey: Self.systemPromptKey)
+        estimateBaseCache = nil
         objectWillChange.send()
     }
 
@@ -556,23 +559,67 @@ final class AICoachEngine: ObservableObject {
     /// Uses the standard ~4 chars/token heuristic. This is an estimate only — actual token counts
     /// vary by tokenizer. Returns nil when the engine isn't configured (no context to estimate).
     func estimatedTokens(forDraft draft: String) -> Int? {
-        guard isConfigured else { return nil }
+        // PERF: everything except the draft is cached (`estimateBase`), so a pause in typing costs O(draft),
+        // not a Keychain read, the weather decodes, the prompt sections and a walk of the transcript.
+        let base = estimateBase()
+        guard base.configured else { return nil }
         // THE WHOLE REQUEST, not one part of it, and CAPPED BY THE BUDGET the chat is actually held to.
         // The old sum guessed a flat 750 tokens for "the data context" — measured, it is five to six
         // THOUSAND — and the figure under the composer therefore said a request was small right up to the
         // 413 that said it was not. The context is now assembled to `CoachRequestBudget.chat`, so the
         // honest estimate is the reserve plus whatever the budget lets the grounding be.
-        let reserved = reservedTokens(framing: chatSystemPrompt, question: draft)
-            + windowedMessages().reduce(0) { $0 + CoachTokens.estimate($1.text) }
-        guard dataConsent else { return reserved + CoachTokens.estimate(Self.sessionConstraints()) }
+        let reserved = base.reserved + CoachTokens.estimate(draft)
+        guard base.grounded else { return reserved + base.constraints }
         // THE GROUNDING IS NOT REBUILT HERE. This runs on every keystroke, and assembling the context means
         // several store reads and `CoachExtraContext`'s whole pass — the reason the old version guessed a
         // flat 750 tokens rather than measuring. So the LAST assembled context's real size is used
         // (`lastContextTokens`), and until one has been assembled the budget's own remainder stands in,
         // which is what the next request will be trimmed to anyway.
-        let budget = CoachRequestBudget.chat.resolved(model: model)
+        let budget = base.budget
         let grounding = lastContextTokens ?? max(0, budget - reserved)
         return min(max(reserved, budget), reserved + grounding)
+    }
+
+    /// The draft-independent part of `estimatedTokens`, worked out once per transcript / setting change
+    /// (or per minute, for the clock block) instead of once per typing pause.
+    private struct EstimateBase {
+        let key: String
+        let at: Date
+        let configured: Bool
+        /// Framing + clock block + windowed history, without the question.
+        let reserved: Int
+        /// `sessionConstraints` tokens (sent without data access).
+        let constraints: Int
+        let budget: Int
+        let grounded: Bool
+    }
+    private var estimateBaseCache: EstimateBase?
+
+    private func estimateBase() -> EstimateBase {
+        let last = messages.last
+        let key = "\(provider.rawValue)|\(customConnected)|\(model)|\(dataConsent)|\(messages.count)|"
+            + "\(last?.id.uuidString ?? "-")|\(last?.text.utf8.count ?? 0)|\(droppedSummary?.utf8.count ?? -1)"
+        let now = Date()
+        if let cached = estimateBaseCache, cached.key == key, now.timeIntervalSince(cached.at) < 60 {
+            return cached
+        }
+        let configured = isConfigured
+        var reserved = 0
+        var constraints = 0
+        var budget = 0
+        if configured {
+            reserved = CoachTokens.estimate(requestSystemPrompt(chatSystemPrompt, now: now))
+                + windowedMessages().reduce(0) { $0 + CoachTokens.estimate($1.text) }
+            if dataConsent {
+                budget = CoachRequestBudget.chat.resolved(model: model)
+            } else {
+                constraints = CoachTokens.estimate(Self.sessionConstraints())
+            }
+        }
+        let base = EstimateBase(key: key, at: now, configured: configured, reserved: reserved,
+                                constraints: constraints, budget: budget, grounded: dataConsent)
+        estimateBaseCache = base
+        return base
     }
 
     /// The estimated tokens of the last context `buildFullContext(budget:reserved:)` assembled.
@@ -708,6 +755,7 @@ final class AICoachEngine: ObservableObject {
         // correcting a mistyped key is not a reason to lose the conversation, which is what routing
         // this through `disconnect` used to cost. Twin of the Kotlin `saveKey`.
         keyRejected = false
+        estimateBaseCache = nil
         objectWillChange.send() // `hasKey` is computed; nudge SwiftUI to re-read it.
         // #288: do NOT auto-fetch the provider's model list on key-save. For a cloud provider that GET
         // egresses to the provider the MOMENT a key is saved (IP + request timing + key-validity) — before
@@ -1571,6 +1619,16 @@ final class AICoachEngine: ObservableObject {
         // thing the State tile drops, because its own prompt carries the gaps it needs.
         out.append(CoachContextBlock(name: "the level and its formula", value: 45,
                                      full: CoachLevelContext.promptSection()))
+        // THE LEVEL'S COURSE (owner: the coach could not see the level history). Read and summarised off
+        // the main actor; valued so a tight budget shortens it to 14 days + means before dropping it.
+        let levelToday = Repository.localDayKey(Date())
+        let levelHistory = await runUnescalated(priority: .userInitiated) { () -> CoachLevelHistoryBlock? in
+            CoachLevelHistory.block(CoachLevelHistory.read(through: levelToday), today: levelToday)
+        }
+        if let levelHistory {
+            out.append(CoachContextBlock(name: CoachLevelHistory.blockName, value: 75,
+                                         full: levelHistory.full, short: levelHistory.short))
+        }
         // THE ROUTINES AND THE MEMORY ARE AT THE END (below). They used to sit HERE, between the level and
         // the biometric table — several paragraphs of non-data prose splitting the figures into two halves,
         // which is exactly the crowding-out that makes a small model answer from the prose and not from the

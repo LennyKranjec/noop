@@ -18,7 +18,7 @@ struct TrendsView: View {
     // observing it forced a full re-render of this subtree on every ~1 Hz live-HR tick.
 
     // The shared range control: W(7) / M(30) / 3M(90) / 6M(180) / 1Y(365) / ALL.
-    enum Range: Int, CaseIterable, Identifiable {
+    enum Range: Int, CaseIterable, Identifiable, Sendable {
         case week = 7, month = 30, quarter = 90, half = 180, year = 365, all = 0
         var id: Int { rawValue }
         var label: String {
@@ -43,11 +43,8 @@ struct TrendsView: View {
         }
     }
 
-    /// The level snapshot the vital trio reads. Loaded once per data change rather than recomputed in
-    /// the body: the formula walks the whole history, and the body runs on every hover. The SHARED model,
-    /// the same one the shell's strip reads — one writer to the level ledger, not one per screen.
-    @ObservedObject private var levelBar = LevelBarModel.shared
-    private var levelTrend: LevelTrendSnapshot? { levelBar.trend }
+    // The level snapshot the vital trio reads is observed by `TrendsVitalTrio`, NOT here: observing the
+    // shared model re-ran this whole screen's body on each of its publishes (several per load).
     /// Pushes the Sleep screen from the third vital tile.
     @State private var openSleep = false
     /// The Biometrics tab's path push (iOS tab shell only); nil on macOS, where `openSleep` pushes.
@@ -61,12 +58,11 @@ struct TrendsView: View {
     /// Current appearance, passed into the off-screen recap render so the shared PNG matches the app.
     @Environment(\.colorScheme) private var colorScheme
 
-    /// Rest's per-day series, keyed by "yyyy-MM-dd". Rest is the sleep_performance COMPOSITE (the same
-    /// number the Today Rest score + the Sleep Rest-detail plot, #614 follow-up) — NOT raw efficiency,
-    /// which read differently under the same "Rest" label and made the Trends Rest graph disagree with
-    /// the Today Rest score (#732). sleep_performance is a metricSeries, not a DailyMetric field, so load
-    /// it once (mirroring TodayView's restScore source) and key by day for `resolve` below.
-    @State private var sleepPerfByDay: [String: Double] = [:]
+    /// Everything the data cards draw (`TrendsScreenData`): built OFF the main actor once per data / range
+    /// change and assigned in ONE write. Nil until the first build lands; the cards show a light stand-in.
+    /// Rest inside it is the sleep_performance COMPOSITE (the Today Rest score's number, #732), not raw
+    /// efficiency; sleep_performance is a metricSeries, so the build reads it with the rest.
+    @State private var screenData: TrendsScreenData?
 
     // #710 — browse previous weeks in the Week-in-review digest. 0 = the week containing today; each step
     // back is one Mon–Sun week earlier. Clamped so it never runs past the earliest day we hold (see
@@ -105,78 +101,18 @@ struct TrendsView: View {
     /// wider range / All history instead of masquerading as recent. `.all` returns everything.
     /// ISO yyyy-MM-dd compares chronologically.
 
-    // MARK: Resolved metric (memoized per body)
+    // MARK: Resolved metrics (precomputed, see `TrendsScreenData`)
     //
-    // days(for:) / points each re-filter the full multi-year `repo.days` array,
-    // and the subviews used to fan out to them many times per render (caption +
-    // widened + windowPoints, ×4 metrics). `resolve(_:)` walks the widening order
-    // ONCE per metric (the smallest range ≥ selected whose window holds ≥1 point,
-    // else ALL), captures that window's points and its effective range, then
-    // derives the caption / widened flag from those — so a single body evaluation
-    // filters each metric's window once instead of dozens of times. Identical
-    // results to the old per-helper (effectiveRange / windowPoints / caption /
-    // widened) computation.
-    private struct ResolvedMetric {
-        var points: [TrendPoint]
-        var effective: Range
-        var widened: Bool
-        var caption: String
-    }
-
-    private func resolve(_ value: (DailyMetric) -> Double?) -> ResolvedMetric {
-        // Find the smallest range ≥ selected whose window has ≥1 point, keeping
-        // that window's points so we don't re-filter to read them back.
-        // The windowing lives in `HostedTrendData` so the Today host cards resolve EXACTLY as this tab
-        // does. Shared rather than copied: the widening fallback is what a wearer with two weeks of
-        // history depends on, and a second implementation would drift the moment either side was tuned.
-        let r = HostedTrendData.resolve(days: repo.days, selected: range, value: value)
-        return ResolvedMetric(points: r.points, effective: r.effective,
-                              widened: r.effective != range,
-                              caption: caption(count: r.points.count, eff: r.effective))
-    }
-
-    /// Caption text from an already-resolved count + effective range. Mirrors
-    /// `caption(_:)` exactly but takes precomputed inputs to avoid re-filtering.
-    private func caption(count n: Int, eff: Range) -> String {
-        if eff != range {
-            return n == 1
-                ? String(localized: "1 reading · sparse, widened to \(name(for: eff))")
-                : String(localized: "\(n) readings · sparse, widened to \(name(for: eff))")
-        }
-        return n == 1
-            ? String(localized: "1 reading · \(name(for: range))")
-            : String(localized: "\(n) readings · \(name(for: range))")
-    }
-
-    /// A padded value range for a series so the line isn't flat against the axis.
-    private func valueRange(_ pts: [TrendPoint], fallback: ClosedRange<Double>, pad: Double = 0.12) -> ClosedRange<Double> {
-        HostedTrendData.valueRange(pts, fallback: fallback, pad: pad)
-    }
-
-    private func mean(_ pts: [TrendPoint]) -> Double? {
-        guard !pts.isEmpty else { return nil }
-        return pts.map(\.value).reduce(0, +) / Double(pts.count)
-    }
-
-    /// The window's trend as a signed mean-of-recent-half minus mean-of-earlier-half. Drives a
-    /// TrendChip so the card reads its direction at a glance, like Today's deltas. nil for a window
-    /// too short to split. `higherIsBetter == nil` (e.g. Effort) keeps the chip neutral.
-    private func periodChange(_ pts: [TrendPoint]) -> Double? {
-        guard pts.count >= 4 else { return nil }
-        let mid = pts.count / 2
-        let earlier = pts.prefix(mid).map(\.value)
-        let recent = pts.suffix(pts.count - mid).map(\.value)
-        guard !earlier.isEmpty, !recent.isEmpty else { return nil }
-        let e = earlier.reduce(0, +) / Double(earlier.count)
-        let r = recent.reduce(0, +) / Double(recent.count)
-        return r - e
-    }
+    // The windowing (`HostedTrendData.resolve`, shared with the Today host cards), captions and every
+    // card statistic are built OFF the main actor once per data / range change. The body used to redo
+    // them on EVERY render: five window filters with a DateFormatter parse per day, the week digest
+    // and the year strip, re-run by each Repository publish while the tab opened.
 
     /// A TrendChip for a window's period change, coloured green/rose by whether the move is good for
     /// THIS metric (`higherIsBetter`); neutral when direction has no valence or the change is flat.
     @ViewBuilder
-    private func changeChip(_ pts: [TrendPoint], higherIsBetter: Bool?, fmt: @escaping (Double) -> String) -> some View {
-        if let d = periodChange(pts), abs(d) > 0.0001 {
+    private func changeChip(_ change: Double?, higherIsBetter: Bool?, fmt: @escaping (Double) -> String) -> some View {
+        if let d = change, abs(d) > 0.0001 {
             let sign = d >= 0 ? "+" : "−"
             let deltaText = "\(sign)\(fmt(abs(d)))"
             let color: Color = {
@@ -228,17 +164,6 @@ struct TrendsView: View {
         }
     }
 
-    private func name(for r: Range) -> String {
-        switch r {
-        case .week:    return String(localized: "week")
-        case .month:   return String(localized: "month")
-        case .quarter: return String(localized: "3 months")
-        case .half:    return String(localized: "6 months")
-        case .year:    return String(localized: "year")
-        case .all:     return String(localized: "all history")
-        }
-    }
-
     var body: some View {
         // The liquid metric cards now tap through to their MetricDetailView (matching Today's card
         // taps + Explore's rows). On iOS each tab already supplies a NavigationStack, so those pushes
@@ -268,17 +193,7 @@ struct TrendsView: View {
                     ? "Trends need history to draw. Import your WHOOP export in Data Sources to see weeks, months and years instantly."
                     : "Loading your history…")
             } else {
-                // Resolve each metric's window ONCE per body and pass the results
-                // down — rangeBar/heroRecovery/smallMultiples all reuse these
-                // instead of re-filtering repo.days through caption/widened/
-                // windowPoints on every render (hover, animation, 1 Hz HR tick).
-                let recovery = resolve { $0.recovery }
-                let hrv = resolve { $0.avgHrv }
-                let rhr = resolve { $0.restingHr.map(Double.init) }
-                let strain = resolve { $0.strain }
-                // Rest = the sleep_performance composite — the same number the Today Rest score shows
-                // (#732); see sleepPerfByDay. resolve() still does the windowing/widening.
-                let rest = resolve { sleepPerfByDay[$0.day] }
+                    // No history work here: the data cards read `screenData`, built off the main actor.
                     // EVERY CARD IS ITS OWN ROW OF THE LAZY COLUMN (owner, 2026-12: scrolling stuttered here). A
                     // `Group` is transparent to the `LazyVStack` around it; the `VStack` this sat in was not, so
                     // the "lazy" column held ONE row and built and laid out every chart at once. The cards near
@@ -306,7 +221,7 @@ struct TrendsView: View {
                         // Heart, lungs and sleep, directly under the muscle model. No heading of their
                         // own: the figure above already says what this part of the screen is, and a
                         // title here would label a label. The third tile IS the Sleep door.
-                        VitalTrioCardView(trend: levelTrend, onOpenSleep: {
+                        TrendsVitalTrio(onOpenSleep: {
                             // On the tab's path when there is one, so re-tapping Biometrics returns.
                             if let tabRoutePush { tabRoutePush(.sleep) } else { openSleep = true }
                         })
@@ -315,21 +230,28 @@ struct TrendsView: View {
                         // each with its 14-day micro-line. A value from an earlier day says so.
                         BiometricsVitalsStrip(days: repo.days)
                             .staggeredAppear(index: 2)
-                        // Week-in-review digest (#208) with prev/next week browsing (#710) — self-hides
-                        // only when NO week in history has data. Past weeks render in the same format.
-                        weeklyDigestNav
-                            .staggeredAppear(index: 3)
-                        // The Charge / Effort / Rest trio, presented in NOOP's pip language.
-                        weekInReview(charge: recovery, effort: strain, rest: rest)
-                            .staggeredAppear(index: 4)
-                        rangeBar(recovery: recovery)
-                        heroRecovery(recovery: recovery)
-                        smallMultiples(hrv: hrv, rhr: rhr, strain: strain)
+                        if let data = screenData {
+                            // Week-in-review digest (#208) with prev/next week browsing (#710) — self-hides
+                            // only when NO week in history has data. Past weeks render in the same format.
+                            weeklyDigestNav(data)
+                                .staggeredAppear(index: 3)
+                            // The Charge / Effort / Rest trio, presented in NOOP's pip language.
+                            weekInReview(data)
+                                .staggeredAppear(index: 4)
+                            rangeBar(recovery: data.recovery)
+                            heroRecovery(recovery: data.recovery)
+                            smallMultiples(data)
+                        } else {
+                            // First build still running: one light stand-in, no work.
+                            trendsLoadingCard
+                        }
                         // Long-horizon training load (CTL/ATL/TSB). Uses the FULL history, not the
                         // range window — chronic load is inherently a 42-day horizon. Self-hides its
                         // chart behind an honest "needs N more days" state until enough history exists.
                         TrainingLoadCard(days: repo.days)
-                        yearStrip
+                        if let data = screenData {
+                            yearStrip(data)
+                        }
                         exportReportRow
                         // GO DEEPER (§6.4): the deeper screens as one grouped list. They stay in More too.
                         HealthGoDeeperList()
@@ -340,48 +262,58 @@ struct TrendsView: View {
         .sheet(isPresented: $showingReport) {
             TrendsReportSheet(days: repo.days)
         }
-        // #732 — load the resolved sleep_performance series so Rest plots the SAME composite the Today
-        // Rest score uses (not raw efficiency). Mirrors TodayView's restScore read. Keyed on the day
-        // count so a newly-banked/-scored night refreshes Rest reactively, like the other metrics that
-        // read `repo.days` directly (and like the Android LaunchedEffect(days) twin).
-        // `reloadTask`, not `.task`: the read and the dictionary write re-rendered the whole Biometrics screen
-        // on every switch back to the tab, with the same rows.
-        .reloadTask(id: repo.days.count) {
-            let s = await repo.exploreSeries(key: "sleep_performance", source: "my-whoop")
-            sleepPerfByDay = Dictionary(s.map { ($0.day, $0.value) }, uniquingKeysWith: { _, last in last })
-        }
+        // The data cards' build: #732's sleep_performance read (Rest = the Today Rest composite), then every
+        // window, statistic, digest and the year strip OFF the main actor, landed in ONE state write.
+        // Keyed on the data, the range, the Effort scale and the day; `reloadTask`, so a mere switch back
+        // to the tab does not rebuild it.
+        .reloadTask(id: screenDataKey) { await loadScreenData() }
         // The level snapshot the vital trio reads. Its own task: the formula walks the whole history,
-        // so it must not re-run with the per-metric windows above.
-        .task(id: repo.refreshSeq) { await levelBar.refresh(repo: repo, tick: repo.refreshSeq) }
+        // so it must not re-run with the per-metric windows above. Not observed here (`TrendsVitalTrio`).
+        .task(id: repo.refreshSeq) { await LevelBarModel.shared.refresh(repo: repo, tick: repo.refreshSeq) }
         // `isPresented` rather than `navigationDestination(item:)`, which needs macOS 14 and this
         // target is 13.
         .navigationDestination(isPresented: $openSleep) { SleepView() }
     }
 
-    // MARK: Week-in-review digest with prev/next week browsing (#710)
+    // MARK: Precomputed data load
 
-    /// The earliest "yyyy-MM-dd" we hold (history is oldest → newest), used to clamp how far back the
-    /// week stepper can go.
-    private var earliestDay: String? { repo.days.first?.day }
-
-    /// The most negative `weekOffset` allowed: the number of whole weeks between the earliest day's week
-    /// and this week. Beyond that there's no data to digest, so the back chevron disables. 0 when history
-    /// is empty or unparseable (so we stay on this week).
-    private var minWeekOffset: Int {
-        guard
-            let earliest = earliestDay,
-            let earliestMon = WeeklyDigestEngine.mondayOfWeek(containing: earliest),
-            let thisMon = WeeklyDigestEngine.mondayOfWeek(containing: Repository.localDayKey(Date()))
-        else { return 0 }
-        // Walk weeks back from this Monday until we pass the earliest week. Bounded by history length.
-        var off = 0
-        var mon = thisMon
-        while mon > earliestMon && off > -520 {           // hard cap ~10 years so a bad date can't spin
-            mon = WeeklyDigestEngine.addDays(mon, -7)
-            off -= 1
-        }
-        return off
+    /// What `screenData` was built from. Cheap: two counters, the range, a preference and today's key.
+    private var screenDataKey: TrendsScreenData.Key {
+        TrendsScreenData.Key(seq: repo.refreshSeq, dayCount: repo.days.count, range: range,
+                             effortScaleRaw: effortScaleRaw, today: Repository.localDayKey(Date()))
     }
+
+    /// One sleep_performance read, the whole build off the main actor, ONE state write.
+    @MainActor
+    private func loadScreenData() async {
+        let key = screenDataKey
+        if let current = screenData, current.key == key { return }
+        let perf = await repo.exploreSeries(key: "sleep_performance", source: "my-whoop")
+        if Task.isCancelled { return }
+        let box = TrendsDaysBox(days: repo.days)
+        let offset = weekOffset
+        let built = await runUnescalated(priority: .userInitiated) {
+            TrendsScreenData.build(days: box.days, sleepPerf: perf, key: key, weekOffset: offset)
+        }
+        if Task.isCancelled { return }
+        var next = built
+        // The week stepper moved while this was building.
+        if next.digestOffset != weekOffset { next.selectWeek(weekOffset) }
+        screenData = next
+    }
+
+    /// Stands in for the data cards until the first build lands: no work, one fixed-height card.
+    private var trendsLoadingCard: some View {
+        NoopCard {
+            ProgressView()
+                .frame(maxWidth: .infinity)
+                .frame(height: NoopMetrics.chartHeight)
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Text("Loading your history…"))
+    }
+
+    // MARK: Week-in-review digest with prev/next week browsing (#710)
 
     /// The anchor day (any day in the target week) for the current `weekOffset`: today shifted back by
     /// `weekOffset` whole weeks. The engine snaps it to that week's Monday.
@@ -390,26 +322,28 @@ struct TrendsView: View {
     }
 
     /// Move the digest one week earlier (-1) or later (+1), clamped to [minWeekOffset, 0] — never into a
-    /// future week, never past the earliest week we hold.
+    /// future week, never past the earliest week we hold (`TrendsScreenData.minWeekOffset`).
     private func stepWeek(_ delta: Int) {
         let next = weekOffset + delta
-        weekOffset = max(minWeekOffset, min(0, next))
+        weekOffset = max(screenData?.minWeekOffset ?? 0, min(0, next))
+        // Re-cut the digest from the prebuilt maps: one engine pass, no history walk.
+        if screenData?.digestOffset != weekOffset { screenData?.selectWeek(weekOffset) }
     }
 
     /// The week-in-review digest for the selected week, with prev/next chevrons in its header. The digest
-    /// for `weekAnchorDay` is built straight from the shared `WeeklyDigestSource` (the same builder the
+    /// for `weekAnchorDay` comes from the shared `WeeklyDigestSource` maps (the same builder the
     /// standalone WeeklyDigestCard uses) so past weeks render in the identical format. The whole block
     /// self-hides only when there's no data in ANY week (an all-empty history), matching the old card.
     @ViewBuilder
-    private var weeklyDigestNav: some View {
-        let digest = WeeklyDigestSource.digest(from: repo.days, anchorDay: weekAnchorDay)
+    private func weeklyDigestNav(_ data: TrendsScreenData) -> some View {
+        let digest = data.digest
         // Only hide the navigation entirely when the WHOLE history is empty — an empty PAST week still
         // shows the header + chevrons so the user can step to a week that does hold data.
         if repo.days.isEmpty {
             EmptyView()
         } else {
             VStack(alignment: .leading, spacing: NoopMetrics.cardInnerSpacing) {
-                weekNavBar(digest: digest)
+                weekNavBar(digest: digest, minWeekOffset: data.minWeekOffset)
                 if digest.isEmpty {
                     // This particular week had no readings — keep the chevrons above so the user can move on.
                     DataPendingNote(
@@ -436,7 +370,7 @@ struct TrendsView: View {
 
     /// Prev/next week stepper. Back is clamped at the earliest week we hold; forward is clamped at this
     /// week (no future weeks). Mirrors the FullDayChartView day stepper's flat accent chevrons (#597).
-    private func weekNavBar(digest: WeeklyDigest) -> some View {
+    private func weekNavBar(digest: WeeklyDigest, minWeekOffset: Int) -> some View {
         let atOldest = weekOffset <= minWeekOffset
         let atNewest = weekOffset >= 0
         let daysSummary = String(localized: "\(digest.daysWithData)/7 days")
@@ -493,10 +427,10 @@ struct TrendsView: View {
     /// `CountUpText`; the segmented `PipBar` cascades on appear. Self-
     /// hides when none of the three carry a window mean, so an empty history shows nothing here.
     @ViewBuilder
-    private func weekInReview(charge: ResolvedMetric, effort: ResolvedMetric, rest: ResolvedMetric) -> some View {
-        let chargeAvg = mean(charge.points)
-        let effortAvg = mean(effort.points)   // stored 0–100 internal Effort scale
-        let restAvg = mean(rest.points)
+    private func weekInReview(_ data: TrendsScreenData) -> some View {
+        let chargeAvg = data.recovery.mean
+        let effortAvg = data.strain.mean   // stored 0–100 internal Effort scale
+        let restAvg = data.rest.mean
         if chargeAvg != nil || effortAvg != nil || restAvg != nil {
             NoopCard {
                 VStack(alignment: .leading, spacing: NoopMetrics.cardInnerSpacing) {
@@ -595,7 +529,7 @@ struct TrendsView: View {
 
     // MARK: Range control
 
-    private func rangeBar(recovery: ResolvedMetric) -> some View {
+    private func rangeBar(recovery: TrendsMetricData) -> some View {
         let cap = recovery.caption
         let isWide = recovery.widened
         return VStack(alignment: .leading, spacing: NoopMetrics.space2) {
@@ -620,9 +554,9 @@ struct TrendsView: View {
     // MARK: Hero — recovery over time
 
     @ViewBuilder
-    private func heroRecovery(recovery: ResolvedMetric) -> some View {
+    private func heroRecovery(recovery: TrendsMetricData) -> some View {
         let pts = recovery.points
-        let avg = mean(pts)
+        let avg = recovery.mean
         // Charge world — the WHOOP recovery value scale (red→yellow→green) drawn as a crisp flat line
         // with a bright "now" cap. No glow.
         let card = ChartCard(
@@ -652,11 +586,11 @@ struct TrendsView: View {
                     HStack {
                         ChartFooter([
                             ("Avg", avg.map { "\(Int($0.rounded()))" } ?? "—"),
-                            ("Peak", pts.map(\.value).max().map { "\(Int($0.rounded()))" } ?? "—"),
-                            ("Low", pts.map(\.value).min().map { "\(Int($0.rounded()))" } ?? "—"),
+                            ("Peak", recovery.high.map { "\(Int($0.rounded()))" } ?? "—"),
+                            ("Low", recovery.low.map { "\(Int($0.rounded()))" } ?? "—"),
                             ("Days", "\(pts.count)"),
                         ])
-                        changeChip(pts, higherIsBetter: true, fmt: { "\(Int($0.rounded()))" })
+                        changeChip(recovery.change, higherIsBetter: true, fmt: { "\(Int($0.rounded()))" })
                     }
                 }
             }
@@ -672,11 +606,11 @@ struct TrendsView: View {
 
     // MARK: Small multiples — HRV / Resting HR / Day Strain
 
-    private func smallMultiples(hrv: ResolvedMetric, rhr: ResolvedMetric, strain: ResolvedMetric) -> some View {
+    private func smallMultiples(_ data: TrendsScreenData) -> some View {
         let cols = [GridItem(.adaptive(minimum: 320), spacing: NoopMetrics.gap)]
-        let hrvPts = hrv.points
-        let rhrPts = rhr.points
-        let strainPts = strain.points
+        let hrv = data.hrv
+        let rhr = data.rhr
+        let strain = data.strain
 
         return VStack(alignment: .leading, spacing: NoopMetrics.gap) {
             // No trailing window label — the range bar's overline already states it.
@@ -688,26 +622,26 @@ struct TrendsView: View {
                     title: "Heart rate variability", unit: "ms",
                     accessibilityTitle: String(localized: "Heart rate variability"),
                     metricKey: "hrv",
-                    points: hrvPts,
+                    metric: hrv,
                     subtitle: hrv.widened ? hrv.caption : nil,
                     gradient: gradient(StrandPalette.metricPurple),
                     tip: StrandPalette.metricPurple,
                     tint: nil,
                     higherIsBetter: true,
-                    range: valueRange(hrvPts, fallback: 20...120),
+                    range: data.hrvRange,
                     fmt: { "\(Int($0.rounded()))" }
                 )
                 metricChart(
                     title: "Resting heart rate", unit: "bpm",
                     accessibilityTitle: String(localized: "Resting heart rate"),
                     metricKey: "rhr",
-                    points: rhrPts,
+                    metric: rhr,
                     subtitle: rhr.widened ? rhr.caption : nil,
                     gradient: gradient(StrandPalette.metricRose),
                     tip: StrandPalette.metricRose,
                     tint: nil,
                     higherIsBetter: false,
-                    range: valueRange(rhrPts, fallback: 40...80),
+                    range: data.rhrRange,
                     fmt: { "\(Int($0.rounded()))" }
                 )
                 metricChart(
@@ -716,14 +650,14 @@ struct TrendsView: View {
                     title: "Effort", unit: "/ \(UnitFormatter.effortScaleMax(effortScale))",
                     accessibilityTitle: String(localized: "Effort"),
                     metricKey: "strain",
-                    points: strainPts,
+                    metric: strain,
                     subtitle: strain.widened ? strain.caption : nil,
                     // WHOOP: Effort/Strain is always BLUE — a deep→bright blue line, not the amber ramp.
                     gradient: gradient(StrandPalette.effortColor),
                     tip: StrandPalette.effortColor,
                     tint: StrandPalette.effortColor,
                     higherIsBetter: nil,
-                    range: valueRange(strainPts, fallback: 0...100),
+                    range: data.strainRange,
                     fmt: { UnitFormatter.effortDisplay($0, scale: effortScale) }
                 )
             }
@@ -738,7 +672,7 @@ struct TrendsView: View {
         accessibilityTitle: String,
         // MetricCatalog key this small-multiple taps through to (its full MetricDetailView).
         metricKey: String,
-        points pts: [TrendPoint],
+        metric: TrendsMetricData,
         subtitle: String? = nil,
         gradient: Gradient,
         tip: Color,
@@ -747,7 +681,8 @@ struct TrendsView: View {
         range: ClosedRange<Double>,
         fmt: @escaping (Double) -> String
     ) -> some View {
-        let avg = mean(pts)
+        let pts = metric.points
+        let avg = metric.mean
         let card = ChartCard(
             title: title,
             subtitle: subtitle,
@@ -769,10 +704,10 @@ struct TrendsView: View {
                         // Plain "MEAN" to match the bare MIN/MAX columns; the unit moves into
                         // the value (e.g. "58 ms") so uppercasing can't render a shouty "MEAN MS".
                         ("Mean", avg.map { "\(fmt($0)) \(unit)" } ?? "—"),
-                        ("Min", pts.map(\.value).min().map(fmt) ?? "—"),
-                        ("Max", pts.map(\.value).max().map(fmt) ?? "—"),
+                        ("Min", metric.low.map(fmt) ?? "—"),
+                        ("Max", metric.high.map(fmt) ?? "—"),
                     ])
-                    changeChip(pts, higherIsBetter: higherIsBetter, fmt: fmt)
+                    changeChip(metric.change, higherIsBetter: higherIsBetter, fmt: fmt)
                 }
             }
         )
@@ -785,18 +720,17 @@ struct TrendsView: View {
 
     // MARK: Year heat-strip
 
-    private var yearStrip: some View {
-        // Always show at least a full year for context; expand to all history on ALL.
-        let stripDays = max(range.days ?? repo.days.count, 365)
-        let recent = repo.days.suffix(stripDays)
-        let recoveryDays: [RecoveryDay] = recent.compactMap { d in
-            guard let dt = date(d.day) else { return nil }
-            return RecoveryDay(date: dt, score: d.recovery)
-        }
-        let title = (range == .all && repo.days.count > 365) ? String(localized: "Charge (all history)") : String(localized: "Charge (past year)")
+    private func yearStrip(_ data: TrendsScreenData) -> some View {
+        // Always show at least a full year for context; expand to all history on ALL. Built once in
+        // `TrendsScreenData` (stable cell ids: `RecoveryDay` mints a UUID per init, so rebuilding the days
+        // per render re-identified every cell of the strip).
+        let recoveryDays = data.yearDays
+        let title = data.yearTitle
+        let allDays = repo.days
+        let span = data.yearSpan
         return NoopCard {
             VStack(alignment: .leading, spacing: NoopMetrics.cardInnerSpacing) {
-                SectionHeader("\(title)", overline: "Calendar", trailing: String(localized: "\(recoveryDays.filter { $0.score != nil }.count) days"))
+                SectionHeader("\(title)", overline: "Calendar", trailing: String(localized: "\(data.yearScored) days"))
                 if recoveryDays.isEmpty {
                     sparsePlaceholder.frame(height: 120)
                 } else {
@@ -804,9 +738,8 @@ struct TrendsView: View {
                         YearHeatStrip(days: recoveryDays).padding(.vertical, NoopMetrics.space1 / 2)
                             // Tap: the same days as a scrubbable Charge line.
                             .chartDetail(title: "Charge", tint: StrandPalette.chargeBright,
-                                         series: recent.compactMap { d in
-                                             d.recovery.flatMap { ChartSeriesPoint(dayKey: d.day, value: $0) }
-                                         })
+                                         // Built only when the sheet opens.
+                                         series: TrendsScreenData.recoverySeries(allDays.suffix(span)))
                     }
                     Divider().overlay(StrandPalette.hairline)
                     legend
@@ -868,7 +801,9 @@ struct TrendsView: View {
                    valueFormat: valueFormat,
                    // Points are UTC-midnight day keys (`dayParser`), so label them in UTC.
                    dateFormat: { TrendChart.dayKeyDateString($0) },
-                   accessibilityLabel: accessibilityLabel, nowCapColor: tip)
+                   accessibilityLabel: accessibilityLabel, nowCapColor: tip,
+                   // Card-size: at most `plotLimit` marks; scrub and stats still read every point.
+                   maxPlottedPoints: TrendsScreenData.plotLimit)
     }
 
     private var sparsePlaceholder: some View {
@@ -877,6 +812,213 @@ struct TrendsView: View {
             .foregroundStyle(StrandPalette.textTertiary)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
             .background(NoopPanelSurface(cornerRadius: 12))
+    }
+}
+
+// MARK: - Vital trio host
+
+/// The vital trio, observing the shared level model ITSELF, so the model's publishes (several per load)
+/// redraw this one card and not the whole Biometrics tab.
+private struct TrendsVitalTrio: View {
+    @ObservedObject private var levelBar = LevelBarModel.shared
+    let onOpenSleep: () -> Void
+
+    init(onOpenSleep: @escaping () -> Void) {
+        self.onOpenSleep = onOpenSleep
+    }
+
+    var body: some View {
+        VitalTrioCardView(trend: levelBar.trend, onOpenSleep: onOpenSleep)
+    }
+}
+
+// MARK: - Precomputed screen data
+
+/// `DailyMetric` is not declared Sendable; the array is read-only once boxed.
+private struct TrendsDaysBox: @unchecked Sendable {
+    let days: [DailyMetric]
+}
+
+/// One Trends card metric: its resolved window and the statistics its card prints, computed once.
+struct TrendsMetricData: Sendable {
+    /// Every point of the window (the chart thins only what it draws).
+    let points: [TrendPoint]
+    let effective: TrendsView.Range
+    let widened: Bool
+    let caption: String
+    let mean: Double?
+    let low: Double?
+    let high: Double?
+    /// Mean of the recent half minus mean of the earlier half; nil under four points.
+    let change: Double?
+}
+
+/// Everything the Trends data cards draw, built OFF the main actor once per data / range change and
+/// handed to the view in one write. Pure and nonisolated: no store, no SwiftUI state.
+struct TrendsScreenData: Sendable {
+    /// What a build was made from; a new key rebuilds.
+    struct Key: Equatable, Sendable {
+        let seq: Int
+        let dayCount: Int
+        let range: TrendsView.Range
+        let effortScaleRaw: String
+        let today: String
+    }
+
+    /// The most marks an inline trend card draws; a longer window is min/max-thinned for drawing only.
+    static let plotLimit = 180
+
+    let key: Key
+    let recovery: TrendsMetricData
+    let hrv: TrendsMetricData
+    let rhr: TrendsMetricData
+    let strain: TrendsMetricData
+    /// Rest = the sleep_performance composite (#732).
+    let rest: TrendsMetricData
+    let hrvRange: ClosedRange<Double>
+    let rhrRange: ClosedRange<Double>
+    let strainRange: ClosedRange<Double>
+
+    /// Week digest (#710): the per-metric maps once, re-cut per week.
+    let digestMaps: [WeeklyMetric: [String: Double]]
+    let effortDisplayFactor: Double
+    /// The most negative week offset with data behind it.
+    let minWeekOffset: Int
+    private(set) var digestOffset: Int
+    private(set) var digest: WeeklyDigest
+
+    /// Year heat-strip.
+    let yearDays: [RecoveryDay]
+    let yearSpan: Int
+    let yearTitle: String
+    let yearScored: Int
+
+    /// Re-cut the digest for another week from the prebuilt maps.
+    mutating func selectWeek(_ offset: Int) {
+        digest = Self.weekDigest(digestMaps, today: key.today, offset: offset, factor: effortDisplayFactor)
+        digestOffset = offset
+    }
+
+    /// The year strip's Charge as a detail series. Built only when the sheet opens.
+    static func recoverySeries(_ days: ArraySlice<DailyMetric>) -> [ChartSeriesPoint] {
+        days.compactMap { d in d.recovery.flatMap { ChartSeriesPoint(dayKey: d.day, value: $0) } }
+    }
+
+    // yyyy-MM-dd → Date (en_US_POSIX, UTC), as the screen has always parsed day keys.
+    private static let dayParser: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.timeZone = TimeZone(identifier: "UTC")
+        f.dateFormat = "yyyy-MM-dd"
+        return f
+    }()
+
+    static func build(days: [DailyMetric], sleepPerf: [(day: String, value: Double)],
+                      key: Key, weekOffset: Int) -> TrendsScreenData {
+        let perf = Dictionary(sleepPerf.map { ($0.day, $0.value) }, uniquingKeysWith: { _, last in last })
+        let range = key.range
+        let recovery = metric(days, range) { $0.recovery }
+        let hrv = metric(days, range) { $0.avgHrv }
+        let rhr = metric(days, range) { $0.restingHr.map(Double.init) }
+        let strain = metric(days, range) { $0.strain }
+        let rest = metric(days, range) { perf[$0.day] }
+
+        let maps = WeeklyDigestSource.byMetric(from: days)
+        let factor = UnitPrefs.currentEffortDisplayFactor()
+
+        let stripDays = max(range.days ?? days.count, 365)
+        let yearDays: [RecoveryDay] = days.suffix(stripDays).compactMap { d in
+            guard let dt = dayParser.date(from: d.day) else { return nil }
+            return RecoveryDay(date: dt, score: d.recovery)
+        }
+        let title = (range == .all && days.count > 365)
+            ? String(localized: "Charge (all history)") : String(localized: "Charge (past year)")
+
+        return TrendsScreenData(
+            key: key, recovery: recovery, hrv: hrv, rhr: rhr, strain: strain, rest: rest,
+            hrvRange: HostedTrendData.valueRange(hrv.points, fallback: 20...120),
+            rhrRange: HostedTrendData.valueRange(rhr.points, fallback: 40...80),
+            strainRange: HostedTrendData.valueRange(strain.points, fallback: 0...100),
+            digestMaps: maps, effortDisplayFactor: factor,
+            minWeekOffset: weekOffsetFloor(earliest: days.first?.day, today: key.today),
+            digestOffset: weekOffset,
+            digest: weekDigest(maps, today: key.today, offset: weekOffset, factor: factor),
+            yearDays: yearDays, yearSpan: stripDays, yearTitle: title,
+            yearScored: yearDays.filter { $0.score != nil }.count)
+    }
+
+    /// The window via the shared `HostedTrendData.resolve` (the Today host cards resolve the same way),
+    /// plus the card's statistics over every point of it.
+    private static func metric(_ days: [DailyMetric], _ selected: TrendsView.Range,
+                               _ value: (DailyMetric) -> Double?) -> TrendsMetricData {
+        let r = HostedTrendData.resolve(days: days, selected: selected, value: value)
+        let vals = r.points.map(\.value)
+        let mean: Double? = vals.isEmpty ? nil : vals.reduce(0, +) / Double(vals.count)
+        return TrendsMetricData(points: r.points, effective: r.effective,
+                                widened: r.effective != selected,
+                                caption: caption(count: r.points.count, eff: r.effective, selected: selected),
+                                mean: mean, low: vals.min(), high: vals.max(),
+                                change: periodChange(vals))
+    }
+
+    /// The window's trend as mean-of-recent-half minus mean-of-earlier-half; nil too short to split.
+    private static func periodChange(_ vals: [Double]) -> Double? {
+        guard vals.count >= 4 else { return nil }
+        let mid = vals.count / 2
+        let earlier = vals.prefix(mid)
+        let recent = vals.suffix(vals.count - mid)
+        guard !earlier.isEmpty, !recent.isEmpty else { return nil }
+        let e = earlier.reduce(0, +) / Double(earlier.count)
+        let r = recent.reduce(0, +) / Double(recent.count)
+        return r - e
+    }
+
+    /// "N readings · 3 months", or the widened form when the selected window was too sparse.
+    private static func caption(count n: Int, eff: TrendsView.Range, selected: TrendsView.Range) -> String {
+        if eff != selected {
+            return n == 1
+                ? String(localized: "1 reading · sparse, widened to \(name(for: eff))")
+                : String(localized: "\(n) readings · sparse, widened to \(name(for: eff))")
+        }
+        return n == 1
+            ? String(localized: "1 reading · \(name(for: selected))")
+            : String(localized: "\(n) readings · \(name(for: selected))")
+    }
+
+    private static func name(for r: TrendsView.Range) -> String {
+        switch r {
+        case .week:    return String(localized: "week")
+        case .month:   return String(localized: "month")
+        case .quarter: return String(localized: "3 months")
+        case .half:    return String(localized: "6 months")
+        case .year:    return String(localized: "year")
+        case .all:     return String(localized: "all history")
+        }
+    }
+
+    /// The digest for the week `offset` weeks from today's.
+    private static func weekDigest(_ maps: [WeeklyMetric: [String: Double]], today: String,
+                                   offset: Int, factor: Double) -> WeeklyDigest {
+        WeeklyDigestEngine.build(byMetric: maps,
+                                 anchorDay: WeeklyDigestEngine.addDays(today, offset * 7),
+                                 effortDisplayFactor: factor)
+    }
+
+    /// Whole weeks between the earliest day's week and this week, as a negative offset (0 when empty or
+    /// unparseable). Capped at ~10 years so a bad date can't spin.
+    private static func weekOffsetFloor(earliest: String?, today: String) -> Int {
+        guard
+            let earliest,
+            let earliestMon = WeeklyDigestEngine.mondayOfWeek(containing: earliest),
+            let thisMon = WeeklyDigestEngine.mondayOfWeek(containing: today)
+        else { return 0 }
+        var off = 0
+        var mon = thisMon
+        while mon > earliestMon && off > -520 {
+            mon = WeeklyDigestEngine.addDays(mon, -7)
+            off -= 1
+        }
+        return off
     }
 }
 

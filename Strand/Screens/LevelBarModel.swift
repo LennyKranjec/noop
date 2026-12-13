@@ -438,8 +438,10 @@ final class LevelBarModel: ObservableObject {
         // The comparisons are measured from the day SHOWN, and are ledger values too: a delta compares a
         // written level with written levels, never with a live recomputation.
         let base = shown?.day ?? levelKey
-        missing = shown?.missingInputs ?? []
-        shownDay = shown?.day
+        // PERF: assigned only when changed. Every publish re-renders each observer (Home, the shell).
+        let nextMissing = shown?.missingInputs ?? []
+        if nextMissing != missing { missing = nextMissing }
+        if shownDay != shown?.day { shownDay = shown?.day }
         func written(_ delta: Int) -> FrozenLevel? {
             LevelWiring.shift(base, delta, calendar).flatMap { ledger.entry($0) }
         }
@@ -449,7 +451,7 @@ final class LevelBarModel: ObservableObject {
             guard levels.count >= need else { return nil }
             return levels.reduce(0, +) / Double(levels.count)
         }
-        trend = LevelTrendSnapshot(
+        let nextTrend = LevelTrendSnapshot(
             now: shown?.breakdown,
             threeDaysAgo: written(-3)?.breakdown,
             monthAgo: written(-30)?.breakdown,
@@ -464,6 +466,7 @@ final class LevelBarModel: ObservableObject {
             // is not this morning's number.
             pendingToday: LevelDayFreeze.isPendingToday(ledger: ledger, now: now, calendar: calendar)
         )
+        if nextTrend != trend { trend = nextTrend }
         #if os(iOS)
         // THE HOME-SCREEN LEVEL TILE READS WHAT THIS PUBLISHED, and nothing else: the same shown day, the
         // same day before it, both ledger entries. Sent from here rather than from a widget-side read so
@@ -480,8 +483,7 @@ final class LevelBarModel: ObservableObject {
     /// NOTHING IS SCORED HERE. The timeline used to run the formula over every day of the span against
     /// today's store, which is exactly how a past day came to read differently from what it had shown.
     func loadHistory(repo: Repository, spanDays: Int) async {
-        loadingHistory = true
-        defer { loadingHistory = false }
+        // No `loadingHistory` toggle: the rebuild is synchronous, so it only ever published twice for nothing.
         historySpan = spanDays
         rebuildHistory(spanDays: spanDays, calendar: Calendar.current)
     }
@@ -502,7 +504,9 @@ final class LevelBarModel: ObservableObject {
             }
             return LevelPoint(day: entry.day, level: entry.level, parts: parts)
         }
-        history = out
+        // PERF: only when changed. `historySpan` stays set once the sheet has opened, so every later load
+        // rebuilds; an unchanged republish re-rendered Home's pentagon each time.
+        if out != history { history = out }
         // The best each part has reached over the span just drawn. Taken from the SAME entries rather than
         // from a separate read: a personal best that disagreed with the curve under it would be worse
         // than no best at all.
@@ -512,7 +516,7 @@ final class LevelBarModel: ObservableObject {
                 best[part] = Swift.max(best[part] ?? 0, score)
             }
         }
-        partBests = best
+        if best != partBests { partBests = best }
     }
 
     /// ONE READ PER SERIES, for the whole span — see the note in `LevelWiring`.

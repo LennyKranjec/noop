@@ -445,13 +445,18 @@ struct MeditationCardView: View {
             (start: Date(timeIntervalSince1970: TimeInterval(w.startTs)),
              minutes: (w.durationS ?? Double(max(0, w.endTs - w.startTs))) / 60)
         }
-        practice = MeditationPractice.build(byDay: byDay, sessions: sessions, measuredDays: measured)
-        recent = Array(all.prefix(10))
+        // Each written only when it moved: a reload on a return to Focus that finds the same practice must
+        // not redraw the card (two Canvases, the calendar grid).
+        let nextPractice = MeditationPractice.build(byDay: byDay, sessions: sessions, measuredDays: measured)
+        if practice != nextPractice { practice = nextPractice }
+        let nextRecent = Array(all.prefix(10))
+        if recent != nextRecent { recent = nextRecent }
         // The deduction exactly as the level engine made it (`LevelBreakdown.meditationPenalty`), never a
         // second computation of it.
         // A pending Level is an earlier day's, and the copy below says "today's": nil reads "not settled yet".
         let trend = LevelBarModel.shared.trend
-        levelDeduction = trend?.pendingToday == true ? nil : trend?.now?.meditationPenalty
+        let nextDeduction: Double? = trend?.pendingToday == true ? nil : trend?.now?.meditationPenalty
+        if levelDeduction != nextDeduction { levelDeduction = nextDeduction }
     }
 
     private static let whenFormatter: DateFormatter = {

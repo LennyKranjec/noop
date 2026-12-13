@@ -213,7 +213,18 @@ enum SessionIntensityCache {
                 for p in points { prints[p.day] = nil }
             }
         }
-        prints = prints.filter { validKeys.contains($0.key) }
+        // KEPT FOR THE LONGEST WINDOW ANY CALLER READS (Look ahead's), not just this call's. The week plan's
+        // 49-day pass used to drop days 50–111, so every Look ahead / Level-sheet refresh re-read the HR of two
+        // months of sessions and re-scored them on the main actor (perf). A kept day still recomputes when its
+        // own fingerprint moves.
+        let keepFrom = calendar.date(byAdding: .day, value: -(Swift.max(days, ProjectionSource.activityDays) - 1),
+                                     to: todayStart).map { Repository.localDayKey($0) }
+        let todayKey = Repository.localDayKey(todayStart)
+        prints = prints.filter { entry in
+            if validKeys.contains(entry.key) { return true }
+            guard let keepFrom else { return false }
+            return entry.key >= keepFrom && entry.key <= todayKey
+        }
         UserDefaults.standard.set(prints, forKey: fingerprintsKey)
 
         return await read(repo: repo, from: Repository.localDayKey(windowStart), to: Repository.localDayKey(todayStart))

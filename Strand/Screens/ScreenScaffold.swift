@@ -287,7 +287,8 @@ extension EnvironmentValues {
 ///
 /// `reloadTask(id:)` runs `action` whenever `id` CHANGES, exactly like `.task(id:)`, but answers a mere
 /// re-appearance with the same `id` from its last completed run for `freshFor` seconds. A run that was
-/// cancelled half-way (the view left) does not count as completed, so it runs again on return.
+/// cancelled half-way (the view left) does not count as completed, so it runs again on return. Past
+/// `freshFor`, a re-appearance with the same `id` reloads a beat later, after the screen has drawn.
 extension View {
     func reloadTask<ID: Equatable>(id: ID, freshFor: TimeInterval = 60,
                                    _ action: @escaping @MainActor @Sendable () async -> Void) -> some View {
@@ -310,7 +311,13 @@ private struct ReloadTaskModifier<ID: Equatable>: ViewModifier {
 
     func body(content: Content) -> some View {
         content.task(id: id) { @MainActor in
-            if let lastRun, lastRun.id == id, Date().timeIntervalSince(lastRun.at) < freshFor { return }
+            if let lastRun, lastRun.id == id {
+                if Date().timeIntervalSince(lastRun.at) < freshFor { return }
+                // Same id, only aged: a re-appearance (a tab switch, a pop). Let the screen draw its first
+                // frames before the reload lands; leaving again within the beat cancels it.
+                try? await Task.sleep(nanoseconds: 350_000_000)
+                if Task.isCancelled { return }
+            }
             await action()
             if !Task.isCancelled { lastRun = Stamp(id: id, at: Date()) }
         }

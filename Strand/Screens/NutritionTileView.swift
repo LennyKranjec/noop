@@ -44,6 +44,10 @@ struct DayMacros: Equatable {
 }
 
 struct NutritionTileView: View {
+    /// PAUSED (owner, 2026-12): the macros are off Home for now. On a sideloaded install the health store
+    /// cannot be read, so the tile could only ever show "—". One line brings it back.
+    static let enabled = false
+
     @EnvironmentObject var repo: Repository
 
     /// Bumped by the shell when a platform read has topped up the store, so the tile re-reads.

@@ -360,7 +360,8 @@ enum LevelPartTrend: Equatable {
 ///
 /// A view-layer mirror of the Android `LevelTrend`: the repository half that assembles it reads the
 /// store, which is the app's job rather than the analytics package's.
-struct LevelTrendSnapshot {
+/// Equatable so the model publishes it only when it changed (perf: every publish re-rendered Home).
+struct LevelTrendSnapshot: Equatable {
     let now: LevelBreakdown?
     let threeDaysAgo: LevelBreakdown?
     let monthAgo: LevelBreakdown?

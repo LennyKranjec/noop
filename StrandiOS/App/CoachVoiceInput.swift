@@ -31,11 +31,27 @@ final class CoachVoiceInput: ObservableObject {
         #if canImport(UIKit)
         return SFSpeechRecognizer.authorizationStatus() != .restricted
             && SFSpeechRecognizer.self != nil
-            && SFSpeechRecognizer(locale: Locale.current) != nil
+            && probe().exists
         #else
         return false
         #endif
     }
+
+    #if canImport(UIKit)
+    /// PERF: the Coach body reads `canUseVoice` a few times per pass, and each read built a recognizer.
+    /// One probe per locale now; a "no on-device support" answer is re-asked (the model may download).
+    private static var recognizerProbe: (locale: String, exists: Bool, onDevice: Bool)?
+
+    private static func probe() -> (exists: Bool, onDevice: Bool) {
+        let id = Locale.current.identifier
+        if let p = recognizerProbe, p.locale == id, p.onDevice || !p.exists { return (p.exists, p.onDevice) }
+        let recognizer = SFSpeechRecognizer(locale: Locale.current)
+        let exists = recognizer != nil
+        let onDevice = recognizer?.supportsOnDeviceRecognition ?? false
+        recognizerProbe = (id, exists, onDevice)
+        return (exists, onDevice)
+    }
+    #endif
 
     #if canImport(UIKit)
     /// Current Speech framework authorization status, mapped to a simple enum the UI can switch on.
@@ -66,8 +82,7 @@ final class CoachVoiceInput: ObservableObject {
     /// falling back to server recognition (which would be raw-audio egress).
     private static var localeSupportsOnDevice: Bool {
         #if canImport(UIKit)
-        guard let recognizer = SFSpeechRecognizer(locale: Locale.current) else { return false }
-        return recognizer.supportsOnDeviceRecognition
+        return probe().onDevice
         #else
         return false
         #endif

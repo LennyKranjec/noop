@@ -137,17 +137,16 @@ private struct TelosTabButton: View {
         .padding(.horizontal, TelosSpace.s)
         .padding(.vertical, TelosSpace.xs)
 
-        if isSelected {
-            // A FLAT pill (decision 19: no glow, no halo): the tinted capsule and a plain hairline — the
-            // glowing pill's shape without its shadow or its gradient edge. The item already sizes itself.
-            let pill = Capsule(style: .continuous)
-            content
-                .frame(minHeight: TelosSpace.hitTarget)
-                .background(pill.fill(TelosColor.mint.opacity(TelosOpacity.fill)))
-                .overlay(pill.strokeBorder(TelosColor.mint.opacity(0.45), lineWidth: TelosStroke.line))
-        } else {
-            content.frame(minHeight: TelosSpace.hitTarget)
-        }
+        // A FLAT pill (decision 19: no glow, no halo): the tinted capsule and a plain hairline — the
+        // glowing pill's shape without its shadow or its gradient edge. The item already sizes itself.
+        // ONE BRANCH, the pill shown by opacity: an if/else swapped the whole label's identity (the symbol
+        // and its effects included) on the two items of every switch.
+        let pill = Capsule(style: .continuous)
+        content
+            .frame(minHeight: TelosSpace.hitTarget)
+            .background(pill.fill(TelosColor.mint.opacity(TelosOpacity.fill)).opacity(isSelected ? 1 : 0))
+            .overlay(pill.strokeBorder(TelosColor.mint.opacity(0.45), lineWidth: TelosStroke.line)
+                .opacity(isSelected ? 1 : 0))
     }
 
     /// The attention mark: the system badge's job, drawn. Hidden from VoiceOver — the item's label says it.

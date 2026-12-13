@@ -1541,6 +1541,28 @@ public enum AnalyticsEngine {
             composite(daily: d, needHours: engineNeedHours(day: d.day, defaults),
                       consistency: engineConsistency(defaults))
         }
+
+        /// The engine's need, regularity and per-night debt, read from defaults ONCE for a loop over many
+        /// nights. PERF: `compositeWithEngineInputs` copies and re-bridges the whole debt dictionary (up to
+        /// 400 nights) for EVERY night, so a history walk was quadratic. Same values, night for night.
+        public struct EngineInputs: Sendable {
+            public let needHours: Double
+            public let consistency: Double?
+            public let debtByDay: [String: Double]
+
+            public init(defaults: UserDefaults = .standard) {
+                needHours = AnalyticsEngine.Rest.engineNeedHours(defaults) ?? AnalyticsEngine.Rest.defaultNeedHours
+                consistency = AnalyticsEngine.Rest.engineConsistency(defaults)
+                debtByDay = (defaults.dictionary(forKey: AnalyticsEngine.Rest.engineDebtByDayKey) as? [String: Double]) ?? [:]
+            }
+
+            /// `compositeWithEngineInputs(daily:)` for one night.
+            public func composite(daily d: DailyMetric) -> Double? {
+                let debt = debtByDay[d.day].map { max(0, min(AnalyticsEngine.Rest.maxDebtHours, $0)) } ?? 0
+                return AnalyticsEngine.Rest.composite(daily: d, needHours: needHours + debt,
+                                                      consistency: consistency)
+            }
+        }
     }
 
     /// Round to 2 decimal places (matches the imported/demo skin-temp deviation precision).

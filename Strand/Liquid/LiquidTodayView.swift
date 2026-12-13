@@ -394,6 +394,12 @@ struct LiquidTodayView: View {
     /// Never read in `body`, so writing them re-renders nothing.
     @State private var mainLoadStamp: TodayLoadStamp?
     @State private var cloudLoadStamp: TodayLoadStamp?
+    /// What the ritual notifications were last registered against (see the rituals `.task`). Not read in `body`.
+    @State private var ritualScheduleKey: String?
+    /// The last completed workout-stress read and its inputs (see `loadWorkoutStress`). Not read in `body`.
+    @State private var workoutStressStamp: TodayLoadStamp?
+    /// How long a reload whose inputs did not change waits on a re-appearance, so the tab draws first.
+    private static let staleReloadDelay: UInt64 = 350_000_000
 
     /// Open a route from a tap that is not a `NavigationLink`. ON THE TAB'S PATH when the shell offers one:
     /// an `isPresented` push is invisible to the path, so re-tapping Home from the screen it opened found
@@ -541,6 +547,11 @@ struct LiquidTodayView: View {
         .task(id: "\(repo.refreshSeq)-\(selectedDayOffset)-\(repo.hydrationSeq)-\(hydrationEnabled)-\(dayCycleModeRaw)") {
             let gate = mainLoadGateKey
             guard !Self.reappearLoadIsFresh(mainLoadStamp, key: gate) else { return }
+            // Same inputs, only aged (a switch back to Home): let the tab draw before the reload lands.
+            if mainLoadStamp?.key == gate {
+                try? await Task.sleep(nanoseconds: Self.staleReloadDelay)
+                guard !Task.isCancelled else { return }
+            }
             await load()
             if !Task.isCancelled { mainLoadStamp = TodayLoadStamp(key: gate, at: Date()) }
         }
@@ -550,6 +561,10 @@ struct LiquidTodayView: View {
         .task(id: "\(selectedDayKey)-\(repo.whoopCloudSeq)") {
             let gate = "\(selectedDayKey)-\(repo.whoopCloudSeq)|\(profile.age)|\(profile.sex)|\(profile.waistCm)"
             guard !Self.reappearLoadIsFresh(cloudLoadStamp, key: gate) else { return }
+            if cloudLoadStamp?.key == gate {
+                try? await Task.sleep(nanoseconds: Self.staleReloadDelay)
+                guard !Task.isCancelled else { return }
+            }
             await loadCloudDay()
             if !Task.isCancelled { cloudLoadStamp = TodayLoadStamp(key: gate, at: Date()) }
         }
@@ -577,7 +592,19 @@ struct LiquidTodayView: View {
         // and which has not run today — see `DayRitualScheduler` on why the generation happens here
         // rather than in the notification body.
         .task {
-            await DayRitualScheduler.schedule()
+            // Re-registered only when what `schedule()` registers against has moved (day, permission, a
+            // scored day, the switches, the morning anchor), not on every switch back to Home.
+            let now = Date()
+            let delivers = NotificationPermission.delivers(await NotificationPermission.status())
+            let day: String = Repository.localDayKey(now)
+            let switches: [Bool] = DayRitual.allCases.map { DayRitualScheduler.isEnabled(slot: $0) }
+            let scored: Bool = DayRitualScheduler.hasScoredDay
+            let anchor: Int = DayRitualScheduler.morningMinute(on: now)
+            let scheduleKey = "\(day)|\(delivers)|\(scored)|\(switches)|\(anchor)"
+            if scheduleKey != ritualScheduleKey {
+                await DayRitualScheduler.schedule()
+                if !Task.isCancelled { ritualScheduleKey = scheduleKey }
+            }
             await runDueRituals()
         }
         .sheet(item: $ritual) { RitualSheetView(result: $0) }
@@ -978,7 +1005,9 @@ struct LiquidTodayView: View {
                 HydrationTileView(
                     refreshKey: repo.nutritionSeq,
                     onOpen: { openRoute(.hydration) })
-                NutritionTileView(refreshKey: repo.nutritionSeq)
+                if NutritionTileView.enabled {
+                    NutritionTileView(refreshKey: repo.nutritionSeq)
+                }
                 BedroomClimateTileView(onOpen: { showBedroomSettings = true })
             }
         case .yourCards: yourCardsSection
@@ -2202,7 +2231,16 @@ struct LiquidTodayView: View {
             }
         }
         .task(id: workouts.map(WorkoutStressDelta.key).joined(separator: ",")) {
+            // The main load's re-appearance rule: the same workouts at the same data, read under a minute
+            // ago, are not read again on a switch back to Home; aged, they are read after the tab has drawn.
+            let gate = workouts.map(WorkoutStressDelta.key).joined(separator: ",") + "|\(repo.refreshSeq)"
+            guard !Self.reappearLoadIsFresh(workoutStressStamp, key: gate) else { return }
+            if workoutStressStamp?.key == gate {
+                try? await Task.sleep(nanoseconds: Self.staleReloadDelay)
+                guard !Task.isCancelled else { return }
+            }
             await loadWorkoutStress(workouts)
+            if !Task.isCancelled { workoutStressStamp = TodayLoadStamp(key: gate, at: Date()) }
         }
     }
 

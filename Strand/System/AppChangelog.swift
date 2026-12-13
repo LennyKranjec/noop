@@ -7,7 +7,7 @@ enum AppChangelog {
 
     /// Bump this when you add a release below. The "What's New" sheet shows automatically when the
     /// stored last-seen version is behind this. (Decoupled from the bundle version on purpose.)
-    static let currentVersion = "12.1.4"
+    static let currentVersion = "12.1.5"
 
     struct Release: Identifiable {
         let version: String
@@ -19,6 +19,19 @@ enum AppChangelog {
 
     /// Newest first.
     static let releases: [Release] = [
+        Release(
+            version: "12.1.5",
+            title: "Smooth where it stuttered",
+            date: "December 2026",
+            items: [
+                "**Biometrics opens smoothly:** its figures are worked out once in the background, not on every redraw.",
+                "**Typing in a long coach chat** no longer slows down with every message.",
+                "**Home scrolls smoothly after the Level sheet,** which no longer re-scores two months of sessions each time it opens.",
+                "**Tab switches** no longer reload a tab that has nothing new, and the first tap after a pause has no haptic hitch.",
+                "**The coach knows your Level history,** draws bigger charts, and the chat has more room without the title.",
+                "**Macros are paused on Home** for now.",
+            ]
+        ),
         Release(
             version: "12.1.4",
             title: "Every chart answers, a Charge page, and a shorter coach",

@@ -343,8 +343,10 @@ private struct LevelWebShape: Shape {
 /// that part moved against the week before (`LevelPartTrend`). A part with no data is a hollow dot in the centre with
 /// a dimmed symbol, never a middle value, and has no trend.
 ///
-/// Cost: static shapes, drawn once per new level; nothing moves.
-struct LevelPentagonHero: View {
+/// Cost: static shapes, drawn once per new level; nothing moves. The shapes (blurred layers included) are
+/// rasterised once by `drawingGroup`, so scrolling moves one texture instead of re-blurring per frame.
+/// Equatable (use `.equatable()`): a parent re-render with the same inputs skips it.
+struct LevelPentagonHero: View, Equatable {
     let breakdown: LevelBreakdown?
     /// The written level a week earlier, nil when there is none.
     let weekAgo: LevelBreakdown?
@@ -354,9 +356,13 @@ struct LevelPentagonHero: View {
     /// same dashed gold line the Level sheet's radar draws; nil draws nothing.
     var best: [LevelPart: Double]? = nil
 
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @ObservedObject private var motion = NoopMotionState.shared
+    // No motion observer: nothing here animates any more, and it re-rendered the view on its publishes.
     @State private var reveal: Double = 0
+
+    static func == (lhs: LevelPentagonHero, rhs: LevelPentagonHero) -> Bool {
+        lhs.breakdown == rhs.breakdown && lhs.weekAgo == rhs.weekAgo
+            && lhs.pending == rhs.pending && lhs.best == rhs.best
+    }
 
     private func score(_ part: LevelPart) -> Double? {
         breakdown?.components.first { $0.part == part }?.score
@@ -375,38 +381,44 @@ struct LevelPentagonHero: View {
             let bestReach = bestScores.map { max(0, $0 / 100) / divisor }
             let hasWeb = scores.contains { $0 != nil }
             ZStack {
-                ring(side: radius * 2 / CGFloat(divisor), strong: true)
-                ring(side: radius / CGFloat(divisor), strong: false)
-                // The personal best, under the live web, as in the Level sheet.
-                if bestReach.contains(where: { $0 > 0 }) {
-                    LevelWebShape(reach: bestReach, radius: radius, reveal: reveal)
-                        .stroke(TelosColor.bestGold.opacity(0.85),
-                                style: StrokeStyle(lineWidth: TelosStroke.strong, dash: [3, 3]))
-                        .accessibilityHidden(true)
-                }
-                if hasWeb {
-                    // THE WEB LIFTED OFF THE GROUND (owner, 2026-12: "a little shadow, a bit more 3D"; the first,
-                    // black one vanished on the dark ground). Two layers under the web, both from an OPAQUE copy of
-                    // its shape so the translucent fill does not thin them: a dark drop cast down, and a faint tint
-                    // glow beneath it that reads on a near-black ground. Static; redrawn only while the web opens.
-                    LevelWebShape(reach: reach, radius: radius, reveal: reveal)
-                        .fill(TelosColor.mint.opacity(0.30))
-                        .blur(radius: 14)
-                        .offset(y: 10)
-                        .accessibilityHidden(true)
-                    LevelWebShape(reach: reach, radius: radius, reveal: reveal)
-                        .fill(Color.black.opacity(0.75))
-                        .blur(radius: 6)
-                        .offset(y: 7)
-                        .accessibilityHidden(true)
-                    ZStack {
+                ZStack {
+                    ring(side: radius * 2 / CGFloat(divisor), strong: true)
+                    ring(side: radius / CGFloat(divisor), strong: false)
+                    // The personal best, under the live web, as in the Level sheet.
+                    if bestReach.contains(where: { $0 > 0 }) {
+                        LevelWebShape(reach: bestReach, radius: radius, reveal: reveal)
+                            .stroke(TelosColor.bestGold.opacity(0.85),
+                                    style: StrokeStyle(lineWidth: TelosStroke.strong, dash: [3, 3]))
+                            .accessibilityHidden(true)
+                    }
+                    if hasWeb {
+                        // THE WEB LIFTED OFF THE GROUND (owner, 2026-12: "a little shadow, a bit more 3D"; the first,
+                        // black one vanished on the dark ground). Two layers under the web, both from an OPAQUE copy of
+                        // its shape so the translucent fill does not thin them: a dark drop cast down, and a faint tint
+                        // glow beneath it that reads on a near-black ground. Static; redrawn only while the web opens.
                         LevelWebShape(reach: reach, radius: radius, reveal: reveal)
-                            .fill(LinearGradient(colors: [TelosColor.mint.opacity(0.34), TelosColor.mint.opacity(0.10)],
-                                                 startPoint: .top, endPoint: .bottom))
+                            .fill(TelosColor.mint.opacity(0.30))
+                            .blur(radius: 14)
+                            .offset(y: 10)
+                            .accessibilityHidden(true)
                         LevelWebShape(reach: reach, radius: radius, reveal: reveal)
-                            .stroke(TelosColor.mint, style: StrokeStyle(lineWidth: 2, lineJoin: .round))
+                            .fill(Color.black.opacity(0.75))
+                            .blur(radius: 6)
+                            .offset(y: 7)
+                            .accessibilityHidden(true)
+                        ZStack {
+                            LevelWebShape(reach: reach, radius: radius, reveal: reveal)
+                                .fill(LinearGradient(colors: [TelosColor.mint.opacity(0.34), TelosColor.mint.opacity(0.10)],
+                                                     startPoint: .top, endPoint: .bottom))
+                            LevelWebShape(reach: reach, radius: radius, reveal: reveal)
+                                .stroke(TelosColor.mint, style: StrokeStyle(lineWidth: 2, lineJoin: .round))
+                        }
                     }
                 }
+                // PERF: the shapes and both blurs rasterised into ONE layer, redrawn only when they change. As
+                // live `.blur` layers they were re-composited on every scroll frame. Text stays outside.
+                .frame(width: geo.size.width, height: geo.size.height)
+                .drawingGroup()
                 ForEach(Array(radarParts.enumerated()), id: \.offset) { i, part in
                     let measured = scores[i] != nil
                     dot(levelPartTint(part), measured: measured)

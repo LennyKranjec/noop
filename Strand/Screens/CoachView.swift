@@ -36,10 +36,13 @@ struct CoachView: View {
         CoachScreen(coach: coach, repo: repo, router: router)
             .equatable()
             // A quest the wearer is asking about is parked while the chat is on screen (QuestOfferParking).
-            .onAppear { QuestOfferParking.shared.coachVisible = true }
+            // Written only on a real change: each write publishes, and a tab switch is not a change.
+            .onAppear {
+                if !QuestOfferParking.shared.coachVisible { QuestOfferParking.shared.coachVisible = true }
+            }
             .onDisappear {
-                QuestOfferParking.shared.coachVisible = false
-                QuestOfferParking.shared.parkedOfferId = nil
+                if QuestOfferParking.shared.coachVisible { QuestOfferParking.shared.coachVisible = false }
+                if QuestOfferParking.shared.parkedOfferId != nil { QuestOfferParking.shared.parkedOfferId = nil }
             }
     }
 }
@@ -217,6 +220,8 @@ private struct CoachScreen: View, Equatable {
 
     /// K2: confirmation gate for the destructive "Clear conversation" action.
     @State private var showClearConfirm = false
+    /// The local day the morning brief was last armed from this screen.
+    @State private var briefArmedDay: String?
     /// Today's spend on the current model, counted here. Held rather than computed in `body`: it lives
     /// in preferences, so nothing publishes a change and the view has to be told when to re-read.
     @State private var budget: AITokenBudget.Reading?
@@ -340,7 +345,13 @@ private struct CoachScreen: View, Equatable {
             if coach.messages.isEmpty, let stored = CoachBriefScheduler.consumeStoredBrief() {
                 coach.surfaceScheduledBrief(stored)
             }
-            CoachBriefScheduler.activateIfEnabled { await coach.generateBrief() }
+            // Armed once a day from here, not on every switch to the tab: arming submits a background task
+            // synchronously on the main thread. The foreground hook keeps the catch-up for the rest.
+            let armDay = Repository.localDayKey(Date())
+            if briefArmedDay != armDay {
+                CoachBriefScheduler.activateIfEnabled { await coach.generateBrief() }
+                briefArmedDay = armDay
+            }
             await coach.startBriefIfNeeded()
         }
         // #1862: a question handed over by the Today launcher sheet. Cleared BEFORE sending so a view
@@ -399,6 +410,9 @@ private struct CoachScreen: View, Equatable {
             let seconds = note.userInfo?[UIResponder.keyboardAnimationDurationUserInfoKey] as? Double ?? 0.25
             // An end frame at or below the screen's bottom is a keyboard on its way out.
             let top: CGFloat? = frame.minY < UIScreen.main.bounds.maxY ? frame.minY : nil
+            // Only a real move: a repeat notice (the keyboard re-announces its frame while typing) must
+            // not re-run this body and animate the chat's layout.
+            guard top != keyboardTop else { return }
             withAnimation(.easeOut(duration: seconds)) { keyboardTop = top }
         }
         // A dictation left running when the wearer switches tab keeps the microphone open behind a
@@ -624,8 +638,11 @@ private struct CoachScreen: View, Equatable {
     }
 
     private func refreshBudget() {
-        budget = AITokenBudget.reading(model: coach.model)
-        rateLimit = AIRateLimit.reading(model: coach.model)
+        // Written only on a change, so a visit that finds the same reading draws nothing again.
+        let b = AITokenBudget.reading(model: coach.model)
+        let r = AIRateLimit.reading(model: coach.model)
+        if budget != b { budget = b }
+        if rateLimit != r { rateLimit = r }
     }
 
     /// One round header button: a 32 pt icon disc (`surfaceInset` + `line`), the pre-2.0 size, in a
@@ -681,7 +698,7 @@ private struct CoachScreen: View, Equatable {
     /// What the floating title row takes: the 44 pt buttons plus the padding around them. The transcript
     /// insets by exactly this, so the first message starts clear of the title instead of under it.
     private var coachTitleOverlayHeight: CGFloat {
-        TelosSpace.hitTarget + Self.levelUpRowHeight + TelosSpace.xs + TelosSpace.m
+        TelosSpace.hitTarget + Self.levelUpRowHeight + TelosSpace.xxs + TelosSpace.xs
     }
 
     /// The Level-up button's row under "+".
@@ -713,6 +730,8 @@ private struct CoachScreen: View, Equatable {
             TelosColor.canvas.ignoresSafeArea()
 
             CoachTranscriptList(coach: coach, repo: repo, sending: chrome.sending, onSave: saveAdvice)
+                // Skipped when only the screen's own state moved (keyboard, focus, budget, voice).
+                .equatable()
                 // PUTTING THE KEYBOARD AWAY. On a phone the keyboard covers most of the reply, and the
                 // composer's own Send is the only thing that used to dismiss it — so reading an answer
                 // meant sending something first. Dragging the transcript now lowers it, and the dock
@@ -734,14 +753,8 @@ private struct CoachScreen: View, Equatable {
         // TOP-aligned, so the Level-up button can hang under "+" without moving the title or the other
         // buttons; the title keeps the buttons' height so it still reads centred against them.
         HStack(alignment: .top, spacing: TelosSpace.xxs) {
-            // Title only. A subtitle explains the screen to somebody who has already opened it, on
-            // every visit, and takes a line the conversation wants.
-            Text("System")
-                .font(TelosType.title)
-                .foregroundStyle(TelosColor.textPrimary)
-                .lineLimit(1)
-                .minimumScaleFactor(0.7)
-                .frame(height: TelosSpace.hitTarget)
+            // NO TITLE (owner, 2026-12: "remove the System title, give the chat more room"). The tab bar
+            // already names the tab; the buttons keep the row.
             Spacer(minLength: TelosSpace.s)
             // HABITS AND GOALS, one tap from the coach that plans toward them (decisions 3 and 14).
             Menu {
@@ -780,8 +793,8 @@ private struct CoachScreen: View, Equatable {
         }
         .padding(.leading, TelosSpace.l)
         .padding(.trailing, TelosSpace.s)
-        .padding(.top, TelosSpace.xs)
-        .padding(.bottom, TelosSpace.m)
+        .padding(.top, TelosSpace.xxs)
+        .padding(.bottom, TelosSpace.xs)
         .background(
             LinearGradient(
                 colors: [TelosColor.canvas, TelosColor.canvas.opacity(0.92), TelosColor.canvas.opacity(0)],
@@ -1191,12 +1204,18 @@ private struct CoachTokenEstimate: View {
 
 /// The conversation. Observes the ROW list only (`CoachTranscriptModel`), fed from the engine's
 /// `messages` publisher; each bubble observes its own text. A streamed chunk re-renders one bubble.
-private struct CoachTranscriptList: View {
+private struct CoachTranscriptList: View, Equatable {
     let coach: AICoachEngine
     /// Handed down, never observed: only an inline chart reads it, once per message.
     let repo: Repository
     let sending: Bool
     let onSave: (String) -> Void
+
+    /// EQUATABLE, so a screen pass (keyboard frame, focus, budget, voice) does not re-run every row.
+    /// `onSave` is left out: it only ever writes through `repo`, which is compared.
+    static func == (lhs: CoachTranscriptList, rhs: CoachTranscriptList) -> Bool {
+        lhs.coach === rhs.coach && lhs.repo === rhs.repo && lhs.sending == rhs.sending
+    }
 
     @StateObject private var model: CoachTranscriptModel
 
@@ -1483,7 +1502,8 @@ private struct CoachInlineChart: View {
 
     @State private var load: CoachChartLoad
 
-    static let height: CGFloat = 84
+    /// Larger than the first cut (owner, 2026-12: "make the coach's charts a bit bigger").
+    static let height: CGFloat = 150
 
     init(token: CoachChartToken, messageId: UUID, repo: Repository) {
         self.token = token
@@ -1547,6 +1567,19 @@ private struct CoachInlineChart: View {
                     .fill(StrandPalette.accent)
             }
             .frame(maxHeight: .infinity)
+            // The scale the taller card has room for: the window's high and low, and its two ends.
+            .overlay(alignment: .topLeading) { scaleLabel(series.points.map(\.value).max(), decimals: metric.decimals) }
+            .overlay(alignment: .bottomLeading) { scaleLabel(series.points.map(\.value).min(), decimals: metric.decimals) }
+            if let first = series.points.first?.date, let end = series.points.last?.date {
+                HStack {
+                    Text(verbatim: first.formatted(.dateTime.day().month(.abbreviated).locale(AppLanguage.activeLocale)))
+                    Spacer(minLength: TelosSpace.s)
+                    Text(verbatim: end.formatted(.dateTime.day().month(.abbreviated).locale(AppLanguage.activeLocale)))
+                }
+                .font(TelosType.caption)
+                .foregroundStyle(TelosColor.textTertiary)
+                .lineLimit(1)
+            }
         }
         .padding(.horizontal, TelosSpace.m)
         .padding(.vertical, TelosSpace.s)
@@ -1560,6 +1593,18 @@ private struct CoachInlineChart: View {
         .chartDetail(title: Text(verbatim: metric.title), unit: unit, decimals: metric.decimals,
                      tint: StrandPalette.accent,
                      series: series.points.map { ChartSeriesPoint(date: $0.date, value: $0.value) })
+    }
+
+    @ViewBuilder
+    private func scaleLabel(_ v: Double?, decimals: Int) -> some View {
+        if let v {
+            Text(verbatim: Self.number(v, decimals: decimals))
+                .font(TelosType.caption.monospacedDigit())
+                .foregroundStyle(TelosColor.textTertiary)
+                .padding(.horizontal, 3)
+                .background(TelosColor.surfaceInset.opacity(0.85), in: Capsule())
+                .accessibilityHidden(true)
+        }
     }
 
     private static func number(_ v: Double, decimals: Int) -> String {

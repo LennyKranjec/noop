@@ -114,7 +114,9 @@ struct RootTabView: View {
 
     /// The level strip's data. The app's one `LevelBarModel`, shared with the Health tab, so there is a
     /// single writer to the level ledger rather than two instances racing to freeze the same morning.
-    @ObservedObject private var levelBar = LevelBarModel.shared
+    /// NOT observed: only the strip reads it, and `LevelStripHost` observes it itself, so a model publish
+    /// (history, bests, missing inputs) redraws the strip rather than re-running this whole shell.
+    private let levelBar = LevelBarModel.shared
     /// Presents the level timeline the radar opens.
     @State private var showLevelTimeline = false
     /// Remembered for the LIFE OF THE SHELL, so the count-up runs once on opening rather than every
@@ -128,8 +130,8 @@ struct RootTabView: View {
     /// A routed v5 pillar screen (Insights hub / Lab Book / fused record / Rhythm) presented as a sheet
     /// when a hub row deep-links to it via NavRouter. nil = closed.
     @State private var routedPillar: NavRouter.Destination?
-    /// Selected tab — bound so tab switches can crossfade (README §Motion: ~240ms opacity swap
-    /// between tab roots, calm easing). Defaults to Today.
+    /// Selected tab. Set WITHOUT animation everywhere (no crossfade, §6.1): an animated switch would animate
+    /// the whole subtree of both tabs. Defaults to Today.
     @State private var selectedTab: Int = 0
     /// One `NavigationPath` per tab, indexed by tab tag. Re-tapping the already-active tab pops
     /// that tab's stack to its root (#135) by clearing its path — an animated pop that leaves the
@@ -428,7 +430,11 @@ struct RootTabView: View {
             }
             // Connect the stores that raise moments (goals today; see the FRAME hand-offs for the rest).
             // Idempotent.
-            .onAppear { momentPresenter.wireSources() }
+            .onAppear {
+                momentPresenter.wireSources()
+                // Warm the haptic engine now, so the first tab tap does not pay for starting it.
+                TelosHaptics.prepare()
+            }
     }
 
     /// The tabs, the level strip, the floating bar and the shell's always-on work.
@@ -486,13 +492,15 @@ struct RootTabView: View {
         // live stress. HIDDEN rather than removed: taking the strip out of the tree on every switch to Home
         // would reset its radar's state and replay the once-per-launch count-up on the way back.
         .overlay(alignment: .top) {
-            LevelOverlayBarView(
-                trend: levelBar.trend,
+            // Equatable: a tab switch re-runs this shell with the same strip inputs, and skips the strip.
+            LevelStripHost(
+                model: levelBar,
                 countUpKey: levelCountUpKey,
-                onOpenTimeline: { showLevelTimeline = true },
                 stressAlert: stressAlert,
+                onOpenTimeline: { showLevelTimeline = true },
                 onStressAlert: { quickAction = .breathe }
             )
+            .equatable()
             .opacity(levelStripHidden ? 0 : 1)
             .allowsHitTesting(!levelStripHidden)
             .accessibilityHidden(levelStripHidden)
@@ -730,7 +738,11 @@ struct RootTabView: View {
         shellPresentations
         .onChange(of: scenePhase) { _, phase in
             LiveStressMonitor.shared.foreground = phase == .active
-            if phase == .active { presentMorningIfDue() }
+            if phase == .active {
+                presentMorningIfDue()
+                // The engine is released in the background; rebuild it before the next tap needs it.
+                TelosHaptics.prepare()
+            }
         }
         .sheet(item: $quickAction) { action in
             QuickActionHost(initial: action, onPicked: { if $0 == .strength { startStrengthWorkout() } }) {
@@ -1321,6 +1333,33 @@ private struct MoreRowLabel: View {
             .overlay(alignment: .bottom) {
                 if !last { TelosListDivider() }
             }
+    }
+}
+
+/// The level strip over the tabs, observing the level model itself (the shell does not).
+///
+/// Equatable on what the shell hands it: a tab switch re-runs the shell with the same count-up key and
+/// stress reading, so the strip is skipped. The closures only set the shell's own state, so they are not
+/// compared; the model is always the shared one.
+private struct LevelStripHost: View, Equatable {
+    @ObservedObject var model: LevelBarModel
+    let countUpKey: Int
+    let stressAlert: Double?
+    let onOpenTimeline: () -> Void
+    let onStressAlert: () -> Void
+
+    static func == (lhs: LevelStripHost, rhs: LevelStripHost) -> Bool {
+        lhs.countUpKey == rhs.countUpKey && lhs.stressAlert == rhs.stressAlert
+    }
+
+    var body: some View {
+        LevelOverlayBarView(
+            trend: model.trend,
+            countUpKey: countUpKey,
+            onOpenTimeline: onOpenTimeline,
+            stressAlert: stressAlert,
+            onStressAlert: onStressAlert
+        )
     }
 }
 

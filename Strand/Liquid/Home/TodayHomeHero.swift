@@ -32,7 +32,11 @@ struct HomeLevelOrbRow: View {
     let refreshTick: Int
     let onOpenLevel: () -> Void
 
-    @ObservedObject private var levelBar = LevelBarModel.shared
+    /// NOT observed (perf): the model also publishes the sheet's history, and each publish re-rendered this row.
+    private var levelBar: LevelBarModel { LevelBarModel.shared }
+    /// The only two values drawn here, each de-duplicated (see the `onReceive`s below).
+    @State private var trend: LevelTrendSnapshot? = LevelBarModel.shared.trend
+    @State private var bests: [LevelPart: Double] = LevelBarModel.shared.partBests
     @Environment(\.dynamicTypeSize) private var typeSize
 
     private static let pentagonSide: CGFloat = 252
@@ -40,7 +44,6 @@ struct HomeLevelOrbRow: View {
     private static let ringSide: CGFloat = 54
 
     var body: some View {
-        let trend = levelBar.trend
         let breakdown = trend?.now
         let pending = trend?.pendingToday == true
         let block = HomeLevelBlock(breakdown: breakdown,
@@ -78,6 +81,12 @@ struct HomeLevelOrbRow: View {
         // Deduplicated by the tick inside the model: the shell asks for the same tick, so this is a no-op
         // on iOS and the only trigger on a host (macOS) whose shell never asks.
         .task(id: refreshTick) { await levelBar.refresh(repo: repo, tick: refreshTick) }
+        .onReceive(levelBar.$trend.removeDuplicates()) { next in
+            if trend != next { trend = next }
+        }
+        .onReceive(levelBar.$partBests.removeDuplicates()) { next in
+            if bests != next { bests = next }
+        }
     }
 
     /// The five parts as a pentagon, as a button: tap → the Level timeline, like the number beside it.
@@ -87,7 +96,8 @@ struct HomeLevelOrbRow: View {
             onOpenLevel()
         } label: {
             LevelPentagonHero(breakdown: breakdown, weekAgo: weekAgo, pending: pending,
-                              best: levelBar.partBests.isEmpty ? nil : levelBar.partBests)
+                              best: bests.isEmpty ? nil : bests)
+                .equatable()   // Today re-renders this row often; equal inputs skip the pentagon
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

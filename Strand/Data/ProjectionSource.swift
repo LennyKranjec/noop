@@ -344,16 +344,18 @@ final class ProjectionSource: ObservableObject {
                                                  inputs: inputs)
         }
 
-        trends = trendOut
-        plans = planOut
-        weekly = weeklyOut
-        latestReading = latestOut
-        recentDaily = recentOut
+        // PERF: only what changed is published; an unchanged refresh (a sheet opened twice) re-renders nothing.
+        if trends != trendOut { trends = trendOut }
+        if plans != planOut { plans = planOut }
+        if weekly != weeklyOut { weekly = weeklyOut }
+        if latestReading != latestOut { latestReading = latestOut }
+        if recentDaily != recentOut { recentDaily = recentOut }
         let ordered = lifts.sorted { ($0.sessions, $1.name) > ($1.sessions, $0.name) }.map { $0.name }
-        mainLifts = Array(ordered.prefix(Self.mainLiftCount))
-        allLifts = ordered
-        trainingAge = age
-        asOf = today
+        let topLifts = Array(ordered.prefix(Self.mainLiftCount))
+        if mainLifts != topLifts { mainLifts = topLifts }
+        if allLifts != ordered { allLifts = ordered }
+        if trainingAge != age { trainingAge = age }
+        if asOf != today { asOf = today }
     }
 
     // MARK: - Helpers

@@ -30,31 +30,32 @@ enum WeeklyDigestSource {
     static func digest(from days: [DailyMetric],
                        anchorDay: String,
                        effortDisplayFactor: Double = UnitPrefs.currentEffortDisplayFactor()) -> WeeklyDigest {
+        WeeklyDigestEngine.build(
+            byMetric: byMetric(from: days),
+            anchorDay: anchorDay,
+            effortDisplayFactor: effortDisplayFactor)
+    }
+
+    /// The per-metric "yyyy-MM-dd"→value maps `digest` feeds the engine. Split out so a screen can build
+    /// them once and step through weeks without re-walking the history. Nonisolated and pure.
+    static func byMetric(from days: [DailyMetric]) -> [WeeklyMetric: [String: Double]] {
         var charge: [String: Double] = [:]
         var effort: [String: Double] = [:]
         var rest: [String: Double] = [:]
         var rhr: [String: Double] = [:]
         var hrv: [String: Double] = [:]
+        // PERF: the engine inputs read once, not once per day (that copied the debt dictionary per day).
+        let restInputs = AnalyticsEngine.Rest.EngineInputs()
         for d in days {
             if let v = d.recovery { charge[d.day] = v }
             if let v = d.strain   { effort[d.day] = v }
-            // Rest = the sleep-performance composite, recomputed on the persisted day.
-            if let r = restScore(for: d) { rest[d.day] = r }
+            // Rest = the sleep-performance composite, recomputed on the persisted day
+            // (F4: the engine's need/regularity; same value as `compositeWithEngineInputs`).
+            if let r = restInputs.composite(daily: d) { rest[d.day] = r }
             if let v = d.restingHr { rhr[d.day] = Double(v) }
             if let v = d.avgHrv    { hrv[d.day] = v }
         }
-        return WeeklyDigestEngine.build(
-            byMetric: [.charge: charge, .effort: effort, .rest: rest, .rhr: rhr, .hrv: hrv],
-            anchorDay: anchorDay,
-            effortDisplayFactor: effortDisplayFactor)
-    }
-
-    /// The 0–100 Rest composite for a persisted day, via AnalyticsEngine's display-path
-    /// helper (duration-vs-need / efficiency / restorative / consistency). Returns nil
-    /// for a day with no in-bed sleep / missing efficiency, so non-sleep days are simply
-    /// absent from the Rest series.
-    private static func restScore(for d: DailyMetric) -> Double? {
-        AnalyticsEngine.Rest.compositeWithEngineInputs(daily: d)   // F4: the engine's need/regularity
+        return [.charge: charge, .effort: effort, .rest: rest, .rhr: rhr, .hrv: hrv]
     }
 }
 
