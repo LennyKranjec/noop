@@ -306,7 +306,9 @@ struct LevelTimelineSheetView: View {
             breakdown: model.trend?.now,
             diameter: expandedRadarDiameter,
             countUpKey: 0,
-            best: model.partBests.isEmpty ? nil : model.partBests
+            // Fixed whatever span is picked: all time (solid gold) and the last 30 days (dashed).
+            best: model.partBestsAll.isEmpty ? nil : model.partBestsAll,
+            best30: model.partBests30.isEmpty ? nil : model.partBests30
         )
         .frame(maxWidth: .infinity)
     }

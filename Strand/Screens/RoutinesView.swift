@@ -32,6 +32,41 @@ struct RoutinesView: View {
                 }
             }
 
+            // THE MORNING'S STEPS (owner, 2026-12): Home's State card shows them as a short timeline while
+            // the morning runs, the wake above them.
+            StrandCard {
+                VStack(alignment: .leading, spacing: 10) {
+                    header("MORGEN-ABLAUF")
+                    Text("Timed steps after waking, e.g. a light, breakfast, the bathroom. Shown on Home while they run.")
+                        .font(StrandFont.footnote)
+                        .foregroundStyle(StrandPalette.textTertiary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    ForEach(routines.morning) { item in
+                        // By id, as the entries below: a row that commits as it is removed writes nothing.
+                        MorningItemRow(
+                            item: item,
+                            onTitle: { new in updateMorning(item.id) { $0.title = new } },
+                            onStart: { new in updateMorning(item.id) { $0.start = new } },
+                            onEnd: { new in updateMorning(item.id) { $0.end = new } },
+                            onSymbol: { new in updateMorning(item.id) { $0.symbol = new } },
+                            onRemove: {
+                                routines.morning.removeAll { $0.id == item.id }
+                                SystemHaptics.play(.select)
+                            })
+                    }
+                    Button {
+                        routines.morning.append(CoachMorningItem(start: nextMorningStart, end: nil, title: "",
+                                                                 symbol: "sun.max"))
+                        SystemHaptics.play(.tap)
+                    } label: {
+                        Label("Add a morning step", systemImage: "plus.circle.fill")
+                            .font(StrandFont.subhead)
+                            .foregroundStyle(StrandPalette.accent)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+
             StrandCard {
                 VStack(alignment: .leading, spacing: 10) {
                     header("TRAINING")
@@ -119,6 +154,24 @@ struct RoutinesView: View {
         RoutineTextField(prompt: prompt, value: value, onCommit: onCommit)
     }
 
+    /// Change one morning step, by id, and save.
+    private func updateMorning(_ id: UUID, _ change: (inout CoachMorningItem) -> Void) {
+        var next = routines
+        guard let i = next.morning.firstIndex(where: { $0.id == id }) else { return }
+        change(&next.morning[i])
+        guard next != routines else { return }
+        routines = next
+        CoachRoutines.write(next)
+    }
+
+    /// Where a new morning step starts: after the last one, else at the wake time, else at 07:00.
+    private var nextMorningStart: Int {
+        if let last = routines.morning.max(by: { $0.start < $1.start }) {
+            return (last.end ?? last.start + 30) % (24 * 60)
+        }
+        return routines.wake ?? 7 * 60
+    }
+
     /// Apply a field's committed text and save at once. Written here as well as by the `onChange` above,
     /// because a field also commits as the screen goes away, when that `onChange` may no longer run.
     private func update(_ change: (inout CoachRoutineSet) -> Void) {
@@ -181,6 +234,75 @@ private struct RoutineTextField: View {
         commitTask?.cancel()
         guard local != value else { return }
         onCommit(local)
+    }
+}
+
+/// One morning step: its icon (a menu of fixed symbols), its title, its start and an optional end.
+private struct MorningItemRow: View {
+    let item: CoachMorningItem
+    let onTitle: (String) -> Void
+    let onStart: (Int) -> Void
+    let onEnd: (Int?) -> Void
+    let onSymbol: (String) -> Void
+    let onRemove: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .center, spacing: 8) {
+                Menu {
+                    ForEach(CoachMorningItem.symbols, id: \.self) { symbol in
+                        Button { onSymbol(symbol) } label: { Label(symbol, systemImage: symbol) }
+                    }
+                } label: {
+                    Image(systemName: item.symbol)
+                        .font(TelosType.glyphRow)
+                        .foregroundStyle(StrandPalette.accent)
+                        .frame(width: 34, height: 34)
+                        .background(StrandPalette.surfaceInset, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                }
+                .accessibilityLabel("Icon")
+                RoutineTextField(prompt: "What", value: item.title, onCommit: onTitle)
+                Button(action: onRemove) {
+                    Image(systemName: "trash")
+                        .font(TelosType.glyphRow)
+                        .foregroundStyle(StrandPalette.statusCritical)
+                        .frame(width: 34, height: 34)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Remove morning step")
+            }
+            HStack(spacing: 8) {
+                Text("From")
+                    .font(StrandFont.footnote)
+                    .foregroundStyle(StrandPalette.textSecondary)
+                DatePicker("", selection: Self.binding(item.start, set: onStart), displayedComponents: .hourAndMinute)
+                    .labelsHidden()
+                Spacer(minLength: 8)
+                Toggle(isOn: Binding(get: { item.end != nil },
+                                     set: { onEnd($0 ? (item.end ?? (item.start + 30) % (24 * 60)) : nil) })) {
+                    Text("Until")
+                        .font(StrandFont.footnote)
+                        .foregroundStyle(StrandPalette.textSecondary)
+                }
+                .fixedSize()
+                if let end = item.end {
+                    DatePicker("", selection: Self.binding(end, set: { onEnd($0) }), displayedComponents: .hourAndMinute)
+                        .labelsHidden()
+                }
+            }
+        }
+    }
+
+    /// A clock-time binding over minutes past midnight.
+    private static func binding(_ minutes: Int, set: @escaping (Int) -> Void) -> Binding<Date> {
+        Binding(
+            get: {
+                Calendar.current.date(bySettingHour: minutes / 60, minute: minutes % 60, second: 0, of: Date()) ?? Date()
+            },
+            set: {
+                let c = Calendar.current.dateComponents([.hour, .minute], from: $0)
+                set((c.hour ?? 0) * 60 + (c.minute ?? 0))
+            })
     }
 }
 

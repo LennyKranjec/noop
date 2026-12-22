@@ -98,6 +98,10 @@ final class LevelBarModel: ObservableObject {
     @Published private(set) var loadingHistory = false
     /// The best each part reached over the span the timeline last loaded. Empty until it has.
     @Published private(set) var partBests: [LevelPart: Double] = [:]
+    /// The best each part ever reached, over every ledger entry. Independent of the sheet's span.
+    @Published private(set) var partBestsAll: [LevelPart: Double] = [:]
+    /// The best each part reached over the last 30 days (ending on the shown day).
+    @Published private(set) var partBests30: [LevelPart: Double] = [:]
     /// The inputs the shown day's level was computed without.
     @Published private(set) var missing: [LevelMissingInput] = [] {
         didSet { Self.lastMissing = missing }
@@ -467,6 +471,7 @@ final class LevelBarModel: ObservableObject {
             pendingToday: LevelDayFreeze.isPendingToday(ledger: ledger, now: now, calendar: calendar)
         )
         if nextTrend != trend { trend = nextTrend }
+        publishBests(through: base, calendar: calendar)
         #if os(iOS)
         // THE HOME-SCREEN LEVEL TILE READS WHAT THIS PUBLISHED, and nothing else: the same shown day, the
         // same day before it, both ledger entries. Sent from here rather than from a widget-side read so
@@ -476,6 +481,24 @@ final class LevelBarModel: ObservableObject {
         // costs nothing when the level has not moved.
         WidgetSnapshot.publishLevel(shown: shown, previous: written(-1))
         #endif
+    }
+
+    /// The two personal-best lines (all time, last 30 days), straight from the ledger, on every publish:
+    /// fixed whatever span the sheet shows. Assigned only when changed.
+    private func publishBests(through end: String, calendar: Calendar) {
+        let start30 = LevelWiring.shift(end, -29, calendar) ?? end
+        var all: [LevelPart: Double] = [:]
+        var recent: [LevelPart: Double] = [:]
+        for entry in ledger.entries(from: "0000-01-01", through: end) {
+            let isRecent = entry.day >= start30
+            for part in entry.parts {
+                guard let score = part.score, score.isFinite else { continue }
+                all[part.part] = Swift.max(all[part.part] ?? 0, score)
+                if isRecent { recent[part.part] = Swift.max(recent[part.part] ?? 0, score) }
+            }
+        }
+        if all != partBestsAll { partBestsAll = all }
+        if recent != partBests30 { partBests30 = recent }
     }
 
     /// Every written day over `spanDays`, for the timeline — straight from the ledger.

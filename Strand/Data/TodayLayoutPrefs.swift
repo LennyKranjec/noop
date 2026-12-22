@@ -64,7 +64,9 @@ enum TodaySection: String, CaseIterable, Identifiable {
         case .recoveryVitals: return String(localized: "Recovery Vitals")
         case .stressEnergy:   return String(localized: "Stress & Energy")
         case .hydrationNutrition: return String(localized: "Water & Macros")
-        case .dailyMission:   return String(localized: "Today's mission")
+        case .dailyMission:
+            // The slot holds the STATE card while missions are off (`MissionsFeature`).
+            return MissionsFeature.enabled ? String(localized: "Today's mission") : String(localized: "State")
         case .quests:         return String(localized: "Quests")
         case .streaks:        return String(localized: "Streaks")
         case .yourCards:      return String(localized: "Your Cards")

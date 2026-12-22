@@ -447,8 +447,8 @@ struct LiquidTodayView: View {
                     // The strain/illness heads-up ("Body off baseline"), pinned so a warning can never be
                     // reordered below the fold. Renders nothing when there is no alert.
                     HealthAlertBanner()
-                    // The step-calibration walk tile (owner: it must stay visible). Today only.
-                    if selectedDayOffset == 0 { StepCalibrationTile() }
+                    // The step-calibration walk tile is off Home (owner, 2026-12: calibration done); the walk
+                    // stays in Settings.
                     // THE DYNAMIC TODAY (decision 15): the wearer's Arrange order is the base; the live
                     // workout card, the evening Sleep panel, the morning quests / penalty board, the day's
                     // STATE tile and a pending trial answer are lifted above it when they matter now —
@@ -613,7 +613,8 @@ struct LiquidTodayView: View {
             if active != workoutActive { workoutActive = active }
         }
         .onReceive(QuestPenaltyStore.shared.$ledger) { ledger in
-            let open = QuestPenaltyBoard.hasContent(ledger: ledger, today: DailyMissionStore.dayKey())
+            let open = MissionsFeature.enabled
+                && QuestPenaltyBoard.hasContent(ledger: ledger, today: DailyMissionStore.dayKey())
             if open != penaltyOpen { penaltyOpen = open }
         }
         .onReceive(HabitTrialQuestBridge.shared.$pendingAnswerQuestId) { id in
@@ -777,9 +778,13 @@ struct LiquidTodayView: View {
             // LEVEL with the quest ring under it · the pentagon of the five parts.
             HomeLevelOrbRow(repo: repo, refreshTick: repo.refreshSeq,
                             onOpenLevel: { showLevelTimeline = true })
-            // "☼ Today · date | temperature | humidity". The day segment is the day picker (the old
-            // title's calendar); the room figures come from the bedroom sensor, else the outdoor forecast.
-            HomeContextPillRow(dayTitle: dayTitle, dateText: pillDateText, weather: weather,
+            // "date | steps | temperature | humidity". The date segment is the day picker (the old title's
+            // calendar); the steps are the steps tile's own figure; the room figures come from the bedroom
+            // sensor, else the outdoor forecast.
+            HomeContextPillRow(dateText: pillDateText,
+                               steps: stepsSource?.steps,
+                               stepsEstimated: stepsSource.map { !$0.isMeasured } ?? false,
+                               weather: weather,
                                onPickDay: { showDayPicker = true })
                 .popover(isPresented: $showDayPicker) {
                     DatePicker("", selection: dayPickerBinding, in: ...Repository.logicalDay(Date()),
@@ -960,7 +965,8 @@ struct LiquidTodayView: View {
             synthesisSection
             // The mission has its own card (`.dailyMission`). Only when the wearer hid that card does it
             // fall back to still text under the STATE card, so it is never lost.
-            if selectedDayOffset == 0, !sectionOrder.contains(.dailyMission), let mission = dailyMission {
+            if MissionsFeature.enabled, selectedDayOffset == 0, !sectionOrder.contains(.dailyMission),
+               let mission = dailyMission {
                 missionNote(mission)
             }
         case .keyMetrics: keyMetricsSection
@@ -968,18 +974,29 @@ struct LiquidTodayView: View {
         case .heartRate: heartRateSection
         case .recoveryVitals: recoveryVitalsSection
         // THE QUESTS BEING CARRIED, with the penalty board on top (QuestStripView). Today only: a quest
-        // has a clock on it. The Habits hub's primary entry sits right beside it (decision 3).
+        // has a clock on it. Off with missions (`MissionsFeature`). The Habits hub entry is off Home
+        // (owner, 2026-12); Habits stays reachable from More.
         case .quests:
-            if selectedDayOffset == 0 {
+            if MissionsFeature.enabled, selectedDayOffset == 0 {
                 QuestStripView()
-                habitsHubEntry
             }
         case .streaks: if selectedDayOffset == 0 { StreakStripView(streaks: streaks) }
         // TODAY'S MISSION, the reference's glass card with its round chevron. Today only, and only once
         // one has been written (no empty card).
+        // With missions off the slot holds the STATE card instead (owner, 2026-12): the state now, what is
+        // next and the room (`HomeStateCard`). Today only.
         case .dailyMission:
-            if selectedDayOffset == 0, let mission = dailyMission {
-                StateMissionCard(mission: mission, navigate: { openRoute($0) })
+            if MissionsFeature.enabled {
+                if selectedDayOffset == 0, let mission = dailyMission {
+                    StateMissionCard(mission: mission, navigate: { openRoute($0) })
+                }
+            } else if selectedDayOffset == 0 {
+                HomeStateCard(workoutActive: workoutActive, onOpenRoom: { showBedroomSettings = true })
+                    // What the bedroom tile used to fetch on appearance: the typical night, a fresh reading.
+                    .reloadTask(id: 0) {
+                        await RoomClimatePlan.refreshTypical(repo: repo)
+                        if BedroomClimate.shared.isConfigured { await BedroomClimate.shared.refresh() }
+                    }
             }
         // Today's stress, live, directly above the energy bar.
         case .stressEnergy:
@@ -1008,7 +1025,10 @@ struct LiquidTodayView: View {
                 if NutritionTileView.enabled {
                     NutritionTileView(refreshKey: repo.nutritionSeq)
                 }
-                BedroomClimateTileView(onOpen: { showBedroomSettings = true })
+                // The room lives in the STATE card while that card is shown; the tile only otherwise.
+                if MissionsFeature.enabled || !sectionOrder.contains(.dailyMission) {
+                    BedroomClimateTileView(onOpen: { showBedroomSettings = true })
+                }
             }
         case .yourCards: yourCardsSection
         case .menstrualCycle:
@@ -2434,8 +2454,8 @@ struct LiquidTodayView: View {
         // immediately when something is already waiting to be answered or today's list is full.
         await QuestIssuer.issueIfDue(repo: repo, coach: coach)
         // And whatever the fresh data has already FINISHED. Quests close themselves; this is where the
-        // day's re-read gets the chance to close them.
-        await QuestAutoComplete.run(repo: repo)
+        // day's re-read gets the chance to close them. Not while missions are off.
+        if MissionsFeature.enabled { await QuestAutoComplete.run(repo: repo) }
     }
 
 

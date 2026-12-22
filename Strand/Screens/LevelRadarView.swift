@@ -19,8 +19,8 @@ import StrandDesign
 //
 // TELOS 2.0 (§5.6, FRAME) + DECISION 19 (clinical restraint): the plate is `surfaceRaised` with the `raised`
 // elevation; the web is a crisp NEUTRAL line over a whisper fill (no green, no halo stroke); each measured
-// vertex carries a dot in its part's identity colour (colour is for data); the personal best is a thin
-// dashed `bestGold` line — the one flat gold mark. The level counts up with ONE
+// vertex carries a dot in its part's identity colour (colour is for data); the all-time best is a thin
+// solid `bestGold` line — the one flat gold mark — and the 30-day best a dashed blue one. The level counts up with ONE
 // `Animatable` numeral (no dispatch queue), posed at its value under Reduce Motion / Low Power / quiet
 // motion. THE LEVEL IS UNBOUNDED (decision 9): a part past the plate's reach shrinks the whole scale — the
 // wearer's own-100 ring included — so the shape stays honest instead of clipping at the edge.
@@ -86,6 +86,8 @@ struct LevelRadarView: View {
     /// (the default) it is not drawn at all: a personal best needs history, and an invented ceiling
     /// would be a target nobody set.
     var best: [LevelPart: Double]? = nil
+    /// The best of the last 30 days, drawn dashed in `radarBest30Color`; nil draws nothing.
+    var best30: [LevelPart: Double]? = nil
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ObservedObject private var motion = NoopMotionState.shared
@@ -145,6 +147,9 @@ struct LevelRadarView: View {
         if let best {
             fractions += radarParts.map { (best[$0] ?? 0) / 100 }
         }
+        if let best30 {
+            fractions += radarParts.map { (best30[$0] ?? 0) / 100 }
+        }
         let divisor = CGFloat(levelRadarScaleDivisor(fractions))
 
         // Two rings, at a half and at the wearer's own 100. More would be graph paper at this size.
@@ -187,6 +192,7 @@ struct LevelRadarView: View {
 
         // THE PERSONAL BEST, UNDER the live web. Drawn first so the current shape sits on top: the
         // reading is the subject, and the best is the frame around it. Gold, the only gold in the app.
+        // All time: a thin solid gold line. The last 30 days: dashed, in its own colour.
         if let best {
             var crown = Path()
             for i in radarParts.indices {
@@ -195,6 +201,16 @@ struct LevelRadarView: View {
             }
             crown.closeSubpath()
             context.stroke(crown, with: .color(TelosColor.bestGold.opacity(0.85)),
+                           style: StrokeStyle(lineWidth: 1, lineJoin: .round))
+        }
+        if let best30 {
+            var recent = Path()
+            for i in radarParts.indices {
+                let p = point(i, best30[radarParts[i]])
+                if i == 0 { recent.move(to: p) } else { recent.addLine(to: p) }
+            }
+            recent.closeSubpath()
+            context.stroke(recent, with: .color(radarBest30Color.opacity(0.9)),
                            style: StrokeStyle(lineWidth: TelosStroke.strong, dash: [3, 3]))
         }
 
@@ -352,16 +368,22 @@ struct LevelPentagonHero: View, Equatable {
     let weekAgo: LevelBreakdown?
     /// The level shown is not today's yet: drawn fainter, like the number beside it.
     let pending: Bool
-    /// Each part's personal best, 0–100 (owner, 2026-12: "the maximum values as in the pop-up"). Drawn as the
-    /// same dashed gold line the Level sheet's radar draws; nil draws nothing.
+    /// Each part's ALL-TIME best, 0–100: a thin solid gold line, as in the Level sheet. Nil draws nothing.
     var best: [LevelPart: Double]? = nil
+    /// Each part's best over the last 30 days: a dashed line in `radarBest30Color`. Nil draws nothing.
+    var best30: [LevelPart: Double]? = nil
 
-    // No motion observer: nothing here animates any more, and it re-rendered the view on its publishes.
-    @State private var reveal: Double = 0
+    // No motion observer and no reveal state: nothing here animates, so the web is drawn straight from the
+    // inputs (a reveal set in `onAppear` could be left at 0 on the first frame).
+    /// Bumped on every appearance: a fresh identity re-rasterises the `drawingGroup` layer, which could come
+    /// back stale (blank or half-drawn) after a tab switch or a launch under a cover until a tap redrew it.
+    @State private var appearSeq = 0
+    /// Back from the background counts as an appearance too (no `onAppear` fires then).
+    @Environment(\.scenePhase) private var scenePhase
 
     static func == (lhs: LevelPentagonHero, rhs: LevelPentagonHero) -> Bool {
         lhs.breakdown == rhs.breakdown && lhs.weekAgo == rhs.weekAgo
-            && lhs.pending == rhs.pending && lhs.best == rhs.best
+            && lhs.pending == rhs.pending && lhs.best == rhs.best && lhs.best30 == rhs.best30
     }
 
     private func score(_ part: LevelPart) -> Double? {
@@ -376,18 +398,30 @@ struct LevelPentagonHero: View, Equatable {
             let scores = radarParts.map { score($0) }
             // Past the wearer's own 100 the whole scale shrinks, rings included, so the web never reaches the symbols.
             let bestScores: [Double] = best.map { b in radarParts.map { b[$0] ?? 0 } } ?? []
-            let divisor = max(1, (scores.compactMap { $0 } + bestScores).filter(\.isFinite).map { $0 / 100 }.max() ?? 0)
+            let best30Scores: [Double] = best30.map { b in radarParts.map { b[$0] ?? 0 } } ?? []
+            // Both best lines count, so neither ever clips.
+            let allScores: [Double] = scores.compactMap { $0 } + bestScores + best30Scores
+            let divisor: Double = max(1, allScores.filter(\.isFinite).map { $0 / 100 }.max() ?? 0)
             let reach = scores.map { max(0, ($0 ?? 0) / 100) / divisor }
             let bestReach = bestScores.map { max(0, $0 / 100) / divisor }
+            let best30Reach = best30Scores.map { max(0, $0 / 100) / divisor }
             let hasWeb = scores.contains { $0 != nil }
+            let reveal: Double = breakdown?.level != nil ? 1 : 0
             ZStack {
                 ZStack {
                     ring(side: radius * 2 / CGFloat(divisor), strong: true)
                     ring(side: radius / CGFloat(divisor), strong: false)
-                    // The personal best, under the live web, as in the Level sheet.
+                    // The personal bests, under the live web, as in the Level sheet: all time solid gold,
+                    // the last 30 days dashed.
                     if bestReach.contains(where: { $0 > 0 }) {
                         LevelWebShape(reach: bestReach, radius: radius, reveal: reveal)
                             .stroke(TelosColor.bestGold.opacity(0.85),
+                                    style: StrokeStyle(lineWidth: 1, lineJoin: .round))
+                            .accessibilityHidden(true)
+                    }
+                    if best30Reach.contains(where: { $0 > 0 }) {
+                        LevelWebShape(reach: best30Reach, radius: radius, reveal: reveal)
+                            .stroke(radarBest30Color.opacity(0.9),
                                     style: StrokeStyle(lineWidth: TelosStroke.strong, dash: [3, 3]))
                             .accessibilityHidden(true)
                     }
@@ -419,6 +453,7 @@ struct LevelPentagonHero: View, Equatable {
                 // live `.blur` layers they were re-composited on every scroll frame. Text stays outside.
                 .frame(width: geo.size.width, height: geo.size.height)
                 .drawingGroup()
+                .id(appearSeq)   // a fresh raster on every appearance (see `appearSeq`)
                 ForEach(Array(radarParts.enumerated()), id: \.offset) { i, part in
                     let measured = scores[i] != nil
                     dot(levelPartTint(part), measured: measured)
@@ -426,18 +461,14 @@ struct LevelPentagonHero: View, Equatable {
                     label(part, measured: measured, symbol: min(max(side * 0.085, 12), 19))
                         .offset(labelOffset(i, size: geo.size, radius: radius))
                 }
-                if weekAgo != nil {
-                    Text(verbatim: "zur Vorwoche")
-                        .font(.system(size: 10))
-                        .foregroundStyle(TelosColor.textTertiary)
-                        .frame(maxHeight: .infinity, alignment: .bottom)
-                }
             }
             .frame(width: geo.size.width, height: geo.size.height)
             .opacity(pending ? 0.55 : 1)
         }
-        .onAppear { open() }
-        .onChangeCompat(of: breakdown?.level) { _ in open() }
+        .onAppear { appearSeq &+= 1 }
+        .onChangeCompat(of: scenePhase) { phase in
+            if phase == .active { appearSeq &+= 1 }
+        }
     }
 
     /// One part's symbol with its trend under it. Geometry-bound, so a fixed size.
@@ -502,16 +533,8 @@ struct LevelPentagonHero: View, Equatable {
         let p = radarVertex(centre: .zero, radius: distance, index: index)
         return CGSize(width: p.x, height: p.y)
     }
-
-    private func open() {
-        guard breakdown?.level != nil else {
-            reveal = 0
-            return
-        }
-        // NO OPENING ANIMATION ON HOME (owner, 2026-12: "the pentagon animation lags, improve or remove"). Growing
-        // the web re-blurred both shadow layers and moved every dot on each frame; it is now simply drawn.
-        reveal = 1
-    }
+    // NO OPENING ANIMATION ON HOME (owner, 2026-12: "the pentagon animation lags, improve or remove"): the web is
+    // simply drawn, its reveal taken from the inputs in `body`.
 }
 
 /// The level numeral, animatable: SwiftUI interpolates `value` and the text shows the whole number under it.
@@ -531,6 +554,8 @@ private struct LevelCountingNumeral: View, Animatable {
 
 /// The personal-best ring's colour: the design system's one gold (`TelosColor.bestGold`).
 let radarBestGold = TelosColor.bestGold
+/// The 30-day best line's colour: a pale sky blue, apart from the gold, the mint web and the grey rings.
+let radarBest30Color = TelosColor.rest
 
 /// The SF Symbol for each part. Chosen to match the Android glyphs as closely as the two sets allow.
 func levelPartSymbol(_ part: LevelPart) -> String {

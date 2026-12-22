@@ -358,13 +358,15 @@ struct RootTabView: View {
     /// What holds full-screen moments back right now (decision 7): a workout, the morning flow, or anything
     /// else already over the tabs — a sheet, a first-run gate, the day's penalty card, a quest pop-up.
     private var momentSuppression: TelosMomentPresenter.Suppression {
-        let questPopupUp = questStore.offered != nil
+        // Missions off: a stored quest or day card is never drawn, so it must not hold the moments back.
+        let questPopupUp = MissionsFeature.enabled && (questStore.offered != nil
             || !questStore.completions.isEmpty
             || !questStore.failures.isEmpty
+            || questStore.planReport != nil)
         return TelosMomentPresenter.Suppression(
             workout: workoutActive,
             morningFlow: showMorning,
-            covered: backgroundCovered || questStore.planReport != nil || questPopupUp)
+            covered: backgroundCovered || questPopupUp)
     }
 
     /// The five items of the floating bar, with the live state the system items used to carry.
@@ -659,7 +661,7 @@ struct RootTabView: View {
         // NOT OVER THE MORNING FLOW OR A SHEET. The card is not urgent and the store holds it until it is
         // dismissed, so gating the RENDER is enough — nothing is lost by drawing it a moment later.
         .overlay {
-            if let report = questStore.planReport, !showMorning, !backgroundCovered {
+            if MissionsFeature.enabled, let report = questStore.planReport, !showMorning, !backgroundCovered {
                 let card = QuestPenaltyDayCard.make(
                     report: report,
                     judgements: penaltyStore.ledger.judgements.filter {

@@ -242,8 +242,8 @@ private struct TelosNumeralModifier: ViewModifier {
 public extension TelosType {
     /// The Level's own numeral face (owner, 2026-12: chose Didot from a side-by-side). A high-contrast
     /// serif, the one place the app leaves SF: the Level is its headline figure. Falls back to the system
-    /// serif where Didot is not installed.
-    static let levelFontName = "Didot"
+    /// serif where Didot is not installed. The bold cut (owner, 2026-12: "a bit bolder").
+    static let levelFontName = "Didot-Bold"
 
     static func levelNumeralFont(size: CGFloat) -> Font {
         Font.custom(levelFontName, fixedSize: max(1, size))

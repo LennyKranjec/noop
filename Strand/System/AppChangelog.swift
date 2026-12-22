@@ -7,7 +7,7 @@ enum AppChangelog {
 
     /// Bump this when you add a release below. The "What's New" sheet shows automatically when the
     /// stored last-seen version is behind this. (Decoupled from the bundle version on purpose.)
-    static let currentVersion = "12.1.5"
+    static let currentVersion = "12.1.6"
 
     struct Release: Identifiable {
         let version: String
@@ -19,6 +19,20 @@ enum AppChangelog {
 
     /// Newest first.
     static let releases: [Release] = [
+        Release(
+            version: "12.1.6",
+            title: "A calmer Home that says where you are in the day",
+            date: "December 2026",
+            items: [
+                "**A State card** where the mission was: your morning steps, focus window or wind-down and bed, with the room's temperature and humidity.",
+                "**Two best lines on the pentagon:** gold for your all-time best, dashed for the last 30 days, whatever range the Level sheet shows.",
+                "**The pentagon draws right away,** on launch and after a tab switch.",
+                "**The Level in bold Didot** with a soft lift, and the weakest parts in a quiet dashed frame.",
+                "**Steps in the header** instead of the word Today.",
+                "**Missions are off:** no new quests, no pop-ups, no XP or quest ring on Home. Habits, step calibration and the tier word left Home too.",
+                "**Morning steps in Routines:** add your own timed steps with an icon.",
+            ]
+        ),
         Release(
             version: "12.1.5",
             title: "Smooth where it stuttered",

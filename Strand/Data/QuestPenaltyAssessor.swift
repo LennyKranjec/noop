@@ -34,6 +34,7 @@ enum QuestPenaltyAssessor {
     private static var running = false
 
     static func run(repo: Repository, now: Date = Date()) async {
+        guard MissionsFeature.enabled else { return }   // missions off: nothing is judged or charged
         guard !running else { return }
         running = true
         defer { running = false }

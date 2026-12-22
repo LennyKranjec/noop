@@ -1467,6 +1467,7 @@ final class AICoachEngine: ObservableObject {
     /// is deliberately not returned — see `DailyMissionStore.today`.
     @discardableResult
     func ensureDailyMission() async -> DailyMission? {
+        guard MissionsFeature.enabled else { return nil }   // missions off: none read, none written
         if let existing = DailyMissionStore.today() { return existing }
         guard isConfigured, dataConsent else { return nil }
         // The same stress objective and day schedule the State tile's refresh plans by, so the automatic

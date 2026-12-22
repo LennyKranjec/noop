@@ -586,7 +586,8 @@ final class StateCoachController: ObservableObject {
             guard self.generationToken == token, !self.isRefreshing else { return }
 
             let merged = result.map(StatePlanWriter.parse)
-            if case .success(let answer) = merged, let text = answer.missionText,
+            // Missions off (`MissionsFeature`): the plan's mission half is dropped.
+            if MissionsFeature.enabled, case .success(let answer) = merged, let text = answer.missionText,
                let written = DailyMissionWriter.parse(text, dayKey: day) {
                 DailyMissionStore.write(written)
                 self.missionRewrittenAt = Date()
@@ -751,7 +752,7 @@ final class StateCoachController: ObservableObject {
         let merged = result.map(StatePlanWriter.parse)
 
         var missionUpdated = false
-        if case .success(let answer) = merged, let text = answer.missionText,
+        if MissionsFeature.enabled, case .success(let answer) = merged, let text = answer.missionText,
            let mission = DailyMissionWriter.parse(text, dayKey: day) {
             DailyMissionStore.write(mission)
             missionRewrittenAt = Date()
@@ -791,7 +792,7 @@ final class StateCoachController: ObservableObject {
         } else if !workoutsUpdated {
             notice = String(localized: "The coach's workout suggestions didn't come through. Showing the last good ones.")
             noticeRetryable = true
-        } else if !missionUpdated {
+        } else if MissionsFeature.enabled, !missionUpdated {
             notice = String(localized: "The mission couldn't be rewritten. Kept the previous one.")
             noticeRetryable = true
         }

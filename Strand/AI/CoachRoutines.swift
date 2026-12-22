@@ -19,6 +19,22 @@ struct CoachRoutineEntry: Codable, Identifiable, Equatable {
     var detail: String
 }
 
+/// One timed step of the morning (owner, 2026-12): Home's State card shows them as a short timeline.
+struct CoachMorningItem: Codable, Identifiable, Equatable {
+    var id: UUID = UUID()
+    /// Minutes past midnight.
+    var start: Int
+    /// Minutes past midnight; nil = a point (the State card gives it half an hour).
+    var end: Int?
+    var title: String
+    /// An SF Symbol name, from `CoachMorningItem.symbols`.
+    var symbol: String
+
+    /// The icons the editor offers.
+    static let symbols = ["sunrise", "sun.max", "lamp.desk", "cup.and.saucer", "fork.knife", "shower",
+                          "figure.walk", "book", "drop", "alarm"]
+}
+
 struct CoachRoutineSet: Codable, Equatable {
     /// Minutes past midnight; nil when not set.
     var wake: Int?
@@ -29,12 +45,43 @@ struct CoachRoutineSet: Codable, Equatable {
     var training: String = ""
     var meals: String = ""
     var entries: [CoachRoutineEntry] = []
+    /// The morning's timed steps, in the order they were added (sorted where shown).
+    var morning: [CoachMorningItem] = []
 
     var isEmpty: Bool {
         wake == nil && bed == nil && workStart == nil && workEnd == nil && caffeineCutoff == nil
             && training.trimmingCharacters(in: .whitespaces).isEmpty
             && meals.trimmingCharacters(in: .whitespaces).isEmpty
             && entries.allSatisfy { $0.title.trimmingCharacters(in: .whitespaces).isEmpty }
+            && morningItems.isEmpty
+    }
+
+    /// The morning steps that have a title, by start time.
+    var morningItems: [CoachMorningItem] {
+        morning
+            .filter { !$0.title.trimmingCharacters(in: .whitespaces).isEmpty }
+            .sorted { $0.start < $1.start }
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case wake, bed, workStart, workEnd, caffeineCutoff, training, meals, entries, morning
+    }
+}
+
+extension CoachRoutineSet {
+    /// Every field optional on the way in, so a set saved before a field existed still reads.
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.init()
+        wake = try c.decodeIfPresent(Int.self, forKey: .wake)
+        bed = try c.decodeIfPresent(Int.self, forKey: .bed)
+        workStart = try c.decodeIfPresent(Int.self, forKey: .workStart)
+        workEnd = try c.decodeIfPresent(Int.self, forKey: .workEnd)
+        caffeineCutoff = try c.decodeIfPresent(Int.self, forKey: .caffeineCutoff)
+        training = try c.decodeIfPresent(String.self, forKey: .training) ?? ""
+        meals = try c.decodeIfPresent(String.self, forKey: .meals) ?? ""
+        entries = try c.decodeIfPresent([CoachRoutineEntry].self, forKey: .entries) ?? []
+        morning = (try? c.decodeIfPresent([CoachMorningItem].self, forKey: .morning)) ?? []
     }
 }
 
@@ -83,6 +130,10 @@ enum CoachRoutines {
             guard !title.isEmpty else { continue }
             let detail = e.detail.trimmingCharacters(in: .whitespacesAndNewlines)
             lines.append("- \(title)" + (detail.isEmpty ? "" : ": \(detail)"))
+        }
+        for m in r.morningItems {
+            let span = clock(m.start) + (m.end.map { "–" + clock($0) } ?? "")
+            lines.append("- Morning \(span): " + m.title.trimmingCharacters(in: .whitespacesAndNewlines))
         }
         guard !lines.isEmpty else { return nil }
         return "THEIR ROUTINES — hard constraints. Every plan, time and directive you give must fit inside "

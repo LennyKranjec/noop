@@ -10,7 +10,7 @@ import StrandAnalytics
 // TodayTrioHeroView and StateTileViews):
 //   • `HomeLevelOrbRow`       — LEVEL block with today's small quest ring under it · the large pentagon of the
 //                               five parts (tap → the Level timeline).
-//   • `HomeContextPillRow`    — "☼ Today · date | temperature | humidity".
+//   • `HomeContextPillRow`    — "date | steps | temperature | humidity".
 //   • `HomeWindowAdvicePill`  — the window-advice pill, ONLY while there is a window instruction.
 //   • `HomeVitalsStrip`       — the glass strip of three compact metrics.
 //
@@ -34,9 +34,11 @@ struct HomeLevelOrbRow: View {
 
     /// NOT observed (perf): the model also publishes the sheet's history, and each publish re-rendered this row.
     private var levelBar: LevelBarModel { LevelBarModel.shared }
-    /// The only two values drawn here, each de-duplicated (see the `onReceive`s below).
+    /// The only values drawn here, each de-duplicated (see the `onReceive`s below).
     @State private var trend: LevelTrendSnapshot? = LevelBarModel.shared.trend
-    @State private var bests: [LevelPart: Double] = LevelBarModel.shared.partBests
+    /// The two personal-best lines, from the whole ledger: never the Level sheet's span.
+    @State private var bestsAll: [LevelPart: Double] = LevelBarModel.shared.partBestsAll
+    @State private var bests30: [LevelPart: Double] = LevelBarModel.shared.partBests30
     @Environment(\.dynamicTypeSize) private var typeSize
 
     private static let pentagonSide: CGFloat = 252
@@ -57,24 +59,26 @@ struct HomeLevelOrbRow: View {
                     pentagon(breakdown, weekAgo: trend?.weekAgo, pending: pending)
                         .frame(height: Self.pentagonSide)
                         .frame(maxWidth: .infinity)
+                        .overlay(alignment: .topTrailing) { bestLegend }
                     block
-                    LevelLeverCluster(trend: trend, alignment: .leading)
-                    HomeQuestProgressRing(diameter: Self.ringSide)
+                    leverFrame
+                    if MissionsFeature.enabled { HomeQuestProgressRing(diameter: Self.ringSide) }
                 }
             } else {
-                // TWO COLUMNS, NOTHING ON THE PENTAGON (owner: the ring overlapped the blob). The Level and the
-                // small quest ring share the left one; the pentagon takes everything that is left.
+                // TWO COLUMNS, NOTHING ON THE PENTAGON (owner: the ring overlapped the blob). The Level (and the
+                // quest ring while missions are on) share the left one; the pentagon takes everything that is left.
                 HStack(alignment: .center, spacing: TelosSpace.s) {
                     VStack(alignment: .leading, spacing: TelosSpace.s) {
                         block
                         // THE WEAKEST PARTS, small, as the strip over the other tabs shows them (owner, 2026-12).
-                        LevelLeverCluster(trend: trend, alignment: .leading)
-                        HomeQuestProgressRing(diameter: Self.ringSide)
+                        leverFrame
+                        if MissionsFeature.enabled { HomeQuestProgressRing(diameter: Self.ringSide) }
                     }
                     .layoutPriority(1)
                     pentagon(breakdown, weekAgo: trend?.weekAgo, pending: pending)
                         .frame(maxWidth: .infinity)
                         .frame(height: Self.pentagonSide)
+                        .overlay(alignment: .topTrailing) { bestLegend }
                 }
             }
         }
@@ -84,8 +88,37 @@ struct HomeLevelOrbRow: View {
         .onReceive(levelBar.$trend.removeDuplicates()) { next in
             if trend != next { trend = next }
         }
-        .onReceive(levelBar.$partBests.removeDuplicates()) { next in
-            if bests != next { bests = next }
+        .onReceive(levelBar.$partBestsAll.removeDuplicates()) { next in
+            if bestsAll != next { bestsAll = next }
+        }
+        .onReceive(levelBar.$partBests30.removeDuplicates()) { next in
+            if bests30 != next { bests30 = next }
+        }
+    }
+
+    /// THE WEAKEST PARTS, FRAMED (owner, 2026-12): a thin dashed rounded box in a soft warning tint. Static;
+    /// no box when there are no levers to show.
+    @ViewBuilder private var leverFrame: some View {
+        if !(trend?.now?.levers() ?? []).isEmpty {
+            LevelLeverCluster(trend: trend, alignment: .leading)
+                .padding(TelosSpace.xs)
+                .background(TelosColor.critical.opacity(0.06),
+                            in: RoundedRectangle(cornerRadius: TelosRadius.control, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: TelosRadius.control, style: .continuous)
+                    .strokeBorder(TelosColor.critical.opacity(0.45), style: StrokeStyle(lineWidth: 1, dash: [3, 3])))
+        }
+    }
+
+    /// What the two best lines mean, in the pentagon's free top-trailing corner. Only once there is a best.
+    @ViewBuilder private var bestLegend: some View {
+        if !bestsAll.isEmpty || !bests30.isEmpty {
+            VStack(alignment: .leading, spacing: 3) {
+                HomeBestLegendRow(color: TelosColor.bestGold.opacity(0.85), dashed: false, text: "All")
+                HomeBestLegendRow(color: radarBest30Color.opacity(0.9), dashed: true, text: "30 T")
+            }
+            .allowsHitTesting(false)   // taps fall through to the pentagon
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(Text(verbatim: "Bestwerte: Linie gesamt, gestrichelt 30 Tage"))
         }
     }
 
@@ -96,7 +129,8 @@ struct HomeLevelOrbRow: View {
             onOpenLevel()
         } label: {
             LevelPentagonHero(breakdown: breakdown, weekAgo: weekAgo, pending: pending,
-                              best: bests.isEmpty ? nil : bests)
+                              best: bestsAll.isEmpty ? nil : bestsAll,
+                              best30: bests30.isEmpty ? nil : bests30)
                 .equatable()   // Today re-renders this row often; equal inputs skip the pentagon
                 .contentShape(Rectangle())
         }
@@ -113,7 +147,39 @@ struct HomeLevelOrbRow: View {
     }
 }
 
-/// LEVEL · the big number · the tier word · ↑ +N pts · the step multiplier.
+/// One legend row for the pentagon's best lines: a short line sample (solid or dashed) and its word.
+private struct HomeBestLegendRow: View {
+    let color: Color
+    let dashed: Bool
+    let text: String
+
+    var body: some View {
+        let dash: [CGFloat] = dashed ? [3, 2] : []
+        let width: CGFloat = dashed ? 1.5 : 1
+        return HStack(spacing: 4) {
+            HomeLegendStroke()
+                .stroke(color, style: StrokeStyle(lineWidth: width, dash: dash))
+                .frame(width: 14, height: 2)
+            Text(verbatim: text)
+                .font(.system(size: 10, weight: .medium))
+                .foregroundStyle(TelosColor.textSecondary)
+                .lineLimit(1)
+                .fixedSize()
+        }
+    }
+}
+
+/// A horizontal line through the middle of its frame.
+private struct HomeLegendStroke: Shape {
+    func path(in rect: CGRect) -> Path {
+        var path = Path()
+        path.move(to: CGPoint(x: rect.minX, y: rect.midY))
+        path.addLine(to: CGPoint(x: rect.maxX, y: rect.midY))
+        return path
+    }
+}
+
+/// LEVEL · the big number · ↑ +N pts · the step multiplier. (The tier word is off Home: owner, 2026-12.)
 private struct HomeLevelBlock: View {
     let breakdown: LevelBreakdown?
     let yesterday: Double?
@@ -122,7 +188,6 @@ private struct HomeLevelBlock: View {
 
     var body: some View {
         let level = breakdown?.level
-        let tier = HomeHeroMapping.tier(level: level)
         let delta = HomeHeroMapping.levelDelta(now: level, yesterday: yesterday)
         Button {
             TelosHaptics.play(.select)
@@ -141,6 +206,10 @@ private struct HomeLevelBlock: View {
                         .foregroundStyle(pending ? TelosColor.textSecondary : TelosColor.textPrimary)
                         .lineLimit(1)
                         .minimumScaleFactor(0.5)
+                        // LIFTED (owner, 2026-12): a soft dark drop, and a faint mint glow so the depth still
+                        // reads on the dark ground. Static text shadows, nothing animates.
+                        .shadow(color: Color.black.opacity(0.55), radius: 2.5, x: 0, y: 2)
+                        .shadow(color: TelosColor.mint.opacity(0.22), radius: 7, x: 0, y: 0)
                 } else {
                     Text(verbatim: TelosType.absent)
                         .telosNumeral(.hero)
@@ -149,15 +218,6 @@ private struct HomeLevelBlock: View {
                         .font(TelosType.footnote)
                         .foregroundStyle(TelosColor.textTertiary)
                         .fixedSize(horizontal: false, vertical: true)
-                }
-                if let tier {
-                    Text(tier.label)
-                        .font(TelosType.scale)
-                        .tracking(TelosType.Tracking.scale)
-                        .textCase(.uppercase)
-                        .foregroundStyle(TelosColor.mint)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.7)
                 }
                 if let delta {
                     deltaRow(delta)
@@ -185,7 +245,7 @@ private struct HomeLevelBlock: View {
         }
         .buttonStyle(.plain)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(Text(accessibilityText(level: level, tier: tier, delta: delta)))
+        .accessibilityLabel(Text(accessibilityText(level: level, delta: delta)))
         .accessibilityHint(Text("Opens the level timeline"))
     }
 
@@ -203,10 +263,9 @@ private struct HomeLevelBlock: View {
         .foregroundStyle(tint)
     }
 
-    private func accessibilityText(level: Double?, tier: HomeHeroMapping.Tier?, delta: Double?) -> String {
+    private func accessibilityText(level: Double?, delta: Double?) -> String {
         guard let level else { return String(localized: "Level, no data yet") }
         var parts = [String(localized: "Level \(TelosFormat.integer(level))")]
-        if let tier { parts.append(tier.label) }
         if let delta { parts.append(String(localized: "\(HomeHeroMapping.deltaText(delta)) since yesterday")) }
         if pending { parts.append(String(localized: "Waiting for today's night")) }
         return parts.joined(separator: ", ")
@@ -257,12 +316,17 @@ struct HomeQuestProgressRing: View {
 
 // MARK: - The pill row
 
-/// "☼ Today · Tue, Sep 29 | 22.0° | 50 %". The day segment is the day picker (the old title's job). The
-/// temperature and humidity are the ROOM's when a sensor is set up; without one the temperature is the
-/// outdoor forecast's (its own glyph says so) and the humidity is "—" — the app has no other humidity.
+/// "Tue, Sep 29 | 6,412 steps | 22.0° | 50 %". The date segment is the day picker (the old title's job). The
+/// steps are the shown day's (the same resolved figure as Home's steps tile; "est." when that is an
+/// estimate; owner, 2026-12: steps in place of the word "Today"). The temperature and humidity are the
+/// ROOM's when a sensor is set up; without one the temperature is the outdoor forecast's (its own glyph says
+/// so) and the humidity is "—" — the app has no other humidity.
 struct HomeContextPillRow: View {
-    let dayTitle: String
     let dateText: String
+    /// The shown day's steps, nil when there is no figure.
+    let steps: Int?
+    /// The figure is an estimate (an uncalibrated counter or the motion estimate).
+    let stepsEstimated: Bool
     let weather: WeatherNow?
     let onPickDay: () -> Void
 
@@ -273,32 +337,26 @@ struct HomeContextPillRow: View {
     var body: some View {
         HStack(spacing: 0) {
             Button(action: onPickDay) {
-                HStack(spacing: TelosSpace.s) {
-                    Image(systemName: "sun.max")
-                        .font(TelosType.glyphRow)
-                        .foregroundStyle(TelosColor.amber)
-                    Text(verbatim: dayTitle)
-                        .font(TelosType.subhead.weight(.semibold))
-                        .foregroundStyle(TelosColor.mint)
-                        .lineLimit(1)
-                    Text(verbatim: dateText)
-                        .font(TelosType.subhead)
-                        .foregroundStyle(TelosColor.textSecondary)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.8)
-                }
-                .frame(minHeight: TelosSpace.hitTarget)
-                .contentShape(Rectangle())
+                Text(verbatim: dateText)
+                    .font(TelosType.subhead.weight(.semibold))
+                    .foregroundStyle(TelosColor.textSecondary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
+                    .frame(minHeight: TelosSpace.hitTarget)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityLabel(Text("\(dayTitle), \(dateText). Tap to pick a day."))
+            .accessibilityLabel(Text("\(dateText). Tap to pick a day."))
             Spacer(minLength: TelosSpace.s)
             divider
+            stepsSegment
+                .padding(.horizontal, TelosSpace.s)
+            divider
             temperature
-                .padding(.horizontal, TelosSpace.m)
+                .padding(.horizontal, TelosSpace.s)
             divider
             humidity
-                .padding(.leading, TelosSpace.m)
+                .padding(.leading, TelosSpace.s)
         }
         .padding(.horizontal, TelosSpace.l)
         .frame(maxWidth: .infinity)
@@ -308,6 +366,30 @@ struct HomeContextPillRow: View {
 
     private var divider: some View {
         Rectangle().fill(TelosColor.line).frame(width: TelosStroke.line, height: 20)
+    }
+
+    /// The day's steps, styled like the room figures beside it.
+    @ViewBuilder
+    private var stepsSegment: some View {
+        if let steps {
+            HStack(alignment: .firstTextBaseline, spacing: TelosSpace.xxs) {
+                segment(glyph: "figure.walk", tint: TelosColor.amber, text: TelosFormat.integer(Double(steps)))
+                if stepsEstimated {
+                    Text("est.")
+                        .font(TelosType.caption)
+                        .foregroundStyle(TelosColor.textTertiary)
+                        .lineLimit(1)
+                        .fixedSize()
+                }
+            }
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(Text(stepsEstimated
+                ? String(localized: "\(steps) steps, estimated")
+                : String(localized: "\(steps) steps")))
+        } else {
+            segment(glyph: "figure.walk", tint: TelosColor.textTertiary, text: TelosType.absent)
+                .accessibilityLabel(Text("Steps, no figure"))
+        }
     }
 
     @ViewBuilder
@@ -344,6 +426,7 @@ struct HomeContextPillRow: View {
                 .font(TelosType.numeralS)
                 .foregroundStyle(TelosColor.textPrimary)
                 .lineLimit(1)
+                .minimumScaleFactor(0.8)
         }
         .accessibilityElement(children: .ignore)
     }

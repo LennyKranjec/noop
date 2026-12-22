@@ -2054,7 +2054,7 @@ struct TodayView: View {
         // has no classic equivalent, and stress / water live on their own screens here; all three keep
         // their slot in the saved order so a layout arranged on either platform round-trips.
         case .quests:
-            if selectedDayOffset == 0 { QuestStripView() }
+            if MissionsFeature.enabled, selectedDayOffset == 0 { QuestStripView() }
         case .streaks:
             if selectedDayOffset == 0 { StreakStripView(streaks: todayStreaks) }
         case .dailyMission:

@@ -256,7 +256,17 @@ struct QuestHostModifier: ViewModifier {
     @ObservedObject private var parking = QuestOfferParking.shared
     @Environment(\.scenePhase) private var scenePhase
 
+    /// Missions off (`MissionsFeature`): no quest pop-up, no failure card, no sweep.
+    @ViewBuilder
     func body(content: Content) -> some View {
+        if MissionsFeature.enabled {
+            hosted(content)
+        } else {
+            content
+        }
+    }
+
+    private func hosted(_ content: Content) -> some View {
         content.overlay {
             // A COMPLETION FIRST. It is news about something already done, and an offer sitting on top
             // of it would ask for a new commitment before the last one had been acknowledged.

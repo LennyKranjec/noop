@@ -137,6 +137,7 @@ enum QuestIssuer {
 
     /// Raise whatever today has earned, if anything. Safe to call on every appearance of Today.
     static func issueIfDue(repo: Repository, coach: AICoachEngine) async {
+        guard MissionsFeature.enabled else { return }   // missions off: nothing is raised
         // A PAST DAY'S PLAN IS CLOSED BEFORE A NEW ONE IS RAISED. Its directives were already cancelled
         // by `QuestStore.sweepExpired` without cards of their own; this is where the day gets its one
         // summary. Harmless on every other call — it returns at once when there is nothing to close.
@@ -218,6 +219,8 @@ enum QuestIssuer {
     @discardableResult
     static func issuePlan(_ difficulty: QuestDifficulty, repo: Repository, coach: AICoachEngine,
                           focus: LevelPart?, dayKey: String = DailyMissionStore.dayKey()) async -> QuestPlanIssue {
+        // Missions off: no plan quests are issued.
+        guard MissionsFeature.enabled else { return QuestPlanIssue(gear: difficulty, note: nil) }
         let store = QuestStore.shared
         let gear = QuestGearFloor.effective(picked: difficulty, issued: QuestGearFloor.issued(for: dayKey))
         if gear != difficulty {
@@ -386,6 +389,7 @@ enum QuestPlanReporter {
 
     /// Summarise the oldest past day whose plan has finished, if it has not been summarised already.
     static func reportIfDue(repo: Repository, now: Date = Date()) async {
+        guard MissionsFeature.enabled else { return }   // missions off: no day card
         let store = QuestStore.shared
         // NOT ON TOP OF ANOTHER CARD. A completion, a failure or an offer already owns that space, and
         // this is not urgent — it waits for the next pass rather than stacking. Nothing is spent by

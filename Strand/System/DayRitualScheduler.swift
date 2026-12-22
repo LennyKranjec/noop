@@ -270,7 +270,8 @@ enum DayRitualScheduler {
         UserDefaults.standard.set(prose, forKey: textKey(ritual))
 
         var raised: Quest?
-        if let kind = ritual.questKind, QuestStore.shared.offered == nil {
+        // Missions off (`MissionsFeature`): a ritual raises no quest.
+        if MissionsFeature.enabled, let kind = ritual.questKind, QuestStore.shared.offered == nil {
             raised = await raiseQuest(kind: kind, ritual: ritual, coach: coach,
                                       grounding: block, dayKey: today)
         }

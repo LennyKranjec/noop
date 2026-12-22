@@ -629,7 +629,12 @@ struct MorningFlowView: View {
                 .transition(.opacity)
             } else if step == lifeStep {
                 MorningLifeWeeksView(step: step, total: total) {
-                    withAnimation(pageAnimation) { step = total - 1 }
+                    // Missions off (`MissionsFeature`): no gear page, the flow ends here.
+                    if MissionsFeature.enabled {
+                        withAnimation(pageAnimation) { step = total - 1 }
+                    } else {
+                        onDone()
+                    }
                 }
                 .transition(.opacity)
             } else {
@@ -1212,7 +1217,9 @@ struct DailyBriefView: View {
     /// wearer who goes on knows they are going on early rather than being told everything was fine.
     private var continueButton: some View {
         let enabled = gate.stage.allowsContinue
-        return DiagPrimaryButton(title: gate.stage == .timedOut ? "CONTINUE ANYWAY" : "SET TODAY'S GEAR",
+        let title: LocalizedStringKey = gate.stage == .timedOut
+            ? "CONTINUE ANYWAY" : (MissionsFeature.enabled ? "SET TODAY'S GEAR" : "CONTINUE")
+        return DiagPrimaryButton(title: title,
                                  enabled: enabled) {
             guard enabled else { return }
             TelosHaptics.play(.commit)
