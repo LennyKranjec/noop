@@ -355,6 +355,10 @@ struct SettingsView: View {
                     .padding(.top, Self.sectionSpacingTopUp)
                 SettingsLiveReader { strapCard }
                     .padding(.top, Self.sectionSpacingTopUp)
+                #if os(iOS)
+                DeskDisplayCard()
+                    .padding(.top, Self.sectionSpacingTopUp)
+                #endif
                 streakCard
                     .padding(.top, Self.sectionSpacingTopUp)
                 featuresCard
@@ -3340,6 +3344,109 @@ struct SettingsView: View {
             .accessibilityHidden(true)
     }
 }
+
+// MARK: - Desk display (iOS)
+
+#if os(iOS)
+/// The owner's own Bluetooth desk display: the switch, what the link is doing, pairing and forgetting. Its own
+/// view, so a link that comes and goes re-renders this card and not the whole Settings screen.
+private struct DeskDisplayCard: View {
+    @ObservedObject private var link = DisplayLink.shared
+
+    var body: some View {
+        SettingsSection(
+            icon: "display",
+            title: "Desk display",
+            blurb: "Sends your level, effort and steps over Bluetooth to a display you own. Off by default. Nothing goes to the internet."
+        ) {
+            VStack(alignment: .leading, spacing: NoopMetrics.space3) {
+                Toggle(isOn: Binding(get: { link.isEnabled }, set: { link.setEnabled($0) })) {
+                    Text("Send to desk display")
+                        .font(StrandFont.subhead)
+                        .foregroundStyle(StrandPalette.textPrimary)
+                }
+                .toggleStyle(.switch)
+                .tint(StrandPalette.accent)
+
+                HStack(spacing: NoopMetrics.space3) {
+                    StatePill(statusTitle, tone: statusTone,
+                              pulsing: link.status == .searching || link.status == .pairing)
+                    Spacer(minLength: 0)
+                }
+
+                if link.isEnabled {
+                    if let detail = statusDetail { caption(detail) }
+                    if let at = link.lastConfirmedAt {
+                        caption("Last confirmed transfer: \(at.formatted(date: .abbreviated, time: .shortened))")
+                    }
+                    if let error = link.lastError { caption("Last problem: \(error)") }
+                    if showsPair || showsForget {
+                        HStack(spacing: NoopMetrics.space3) {
+                            if showsPair {
+                                NoopButton("Pair", systemImage: "link", kind: .primary) { link.pair() }
+                            }
+                            if showsForget {
+                                NoopButton("Forget", systemImage: "xmark.circle", kind: .secondary) { link.forget() }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private var showsPair: Bool { link.status == .notPaired || link.status == .needsPairing }
+    private var showsForget: Bool { link.isPaired }
+
+    private var statusTitle: LocalizedStringKey {
+        switch link.status {
+        case .off: return "Off"
+        case .notPaired: return "Not paired"
+        case .searching: return "Searching…"
+        case .pairing: return "Pairing…"
+        case .connecting: return "Connecting…"
+        case .connected: return "Connected"
+        case .notNearby: return "Not nearby"
+        case .needsPairing: return "Pair again"
+        case .bluetoothOff: return "Bluetooth is off"
+        case .bluetoothNotAllowed: return "Bluetooth not allowed"
+        }
+    }
+
+    private var statusTone: StrandTone {
+        switch link.status {
+        case .connected: return .positive
+        case .searching, .pairing, .connecting: return .accent
+        case .needsPairing, .bluetoothOff, .bluetoothNotAllowed: return .warning
+        case .off, .notPaired, .notNearby: return .neutral
+        }
+    }
+
+    private var statusDetail: LocalizedStringKey? {
+        switch link.status {
+        case .notPaired:
+            return "First hold your finger on the display's CO2 card for 4 seconds until it says KOPPELN. Then tap Pair here and enter the code from the display."
+        case .pairing:
+            return "Enter the code from the display when iOS asks for it."
+        case .needsPairing:
+            return "The pairing is no longer valid. Remove the entry \"Display\" in the iOS Bluetooth settings. Then hold your finger on the display's CO2 card for 4 seconds until it says KOPPELN, tap Pair here and enter the code."
+        case .notNearby:
+            return "Telos connects by itself as soon as the display is in range."
+        case .bluetoothNotAllowed:
+            return "Allow Bluetooth for Telos in the iOS settings."
+        case .off, .searching, .connecting, .connected, .bluetoothOff:
+            return nil
+        }
+    }
+
+    private func caption(_ text: LocalizedStringKey) -> some View {
+        Text(text)
+            .font(StrandFont.caption)
+            .foregroundStyle(StrandPalette.textTertiary)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+}
+#endif
 
 // MARK: - Advanced disclosure (S3)
 

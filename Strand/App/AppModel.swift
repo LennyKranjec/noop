@@ -347,6 +347,11 @@ final class AppModel: ObservableObject {
                     hrMax: Double(self.profile.hrMax), sex: self.profile.sex)
             }
         }.store(in: &hrCancellables)
+        #if os(iOS)
+        // The optional desk display. This early because iOS hands a restored Bluetooth link only to a central
+        // that exists again during launch. Does nothing while the setting is off (the default).
+        DisplayLink.shared.start(live: live, repo: repo)
+        #endif
         // Smooth HR centrally so it's solid everywhere it's shown.
         //
         // @Published emits in willSet: inside these sinks `live.heartRate` / `live.rr` still hold the

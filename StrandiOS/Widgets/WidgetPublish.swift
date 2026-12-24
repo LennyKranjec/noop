@@ -357,6 +357,7 @@ extension WidgetSnapshot {
         // and this write carries no new heart rate — the loaded trace goes back exactly as it came.
         guard let data = try? JSONEncoder().encode(snap) else { return }
         defaults.set(data, forKey: storageKey)
+        DisplayLink.shared.snapshotStored()
         if renderedContentChanged(from: previous, to: snap),
            UIApplication.shared.applicationState == .active {
             for kind in kinds { WidgetCenter.shared.reloadTimelines(ofKind: kind) }
@@ -515,6 +516,9 @@ extension WidgetSnapshot {
     private static func saveAndReloadIfChanged(_ snap: WidgetSnapshot, previous: WidgetSnapshot? = nil,
                                                reload: Bool = true) {
         let previous = previous ?? load()
+        // The desk display reads the same stored figures. On every way out, the quiet background one too:
+        // a publish that changed nothing still tells the display link that time has passed.
+        defer { DisplayLink.shared.snapshotStored() }
         if !reload {
             // THE QUIET PATH, for the background. The figures are written where the widgets read them,
             // and no reload is asked for: a background reload spends the day's WidgetKit budget, and

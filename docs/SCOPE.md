@@ -66,6 +66,19 @@ read-back, remote writes, or making app behaviour depend on endpoint availabilit
 scope. The feature stays Experimental until its Android background behaviour is proven quiet and
 reliable in real-world use.
 
+## Fork exception — desk display (iOS)
+
+This fork can send four things to a small display the owner built and paired: the time of day, the level,
+effort with its target, and steps with their goal. It stays in scope only while all of these hold:
+
+- **Off by default.** While it is off there is no Bluetooth central, no scan and no connection for it.
+- **One display, paired by code.** The app writes only over an encrypted link to the one paired display.
+- **Write-only and local.** Nothing is read back, and nothing goes to the internet or to a server.
+- **Separate from the strap.** Its own central and restore identifier; the strap path never waits for it.
+- **No identifiers and no figures in the log.** Only connects, disconnects, and confirmed or rejected writes.
+
+The code is `StrandiOS/System/DisplayLink.swift`, the format `StrandiOSShared/DisplayMessage.swift`.
+
 ## Proposing a scope change
 
 Scope changes are deliberate, not incidental. If you believe one of the out-of-scope areas should move,
