@@ -46,7 +46,7 @@ Data enters or leaves NOOP only through these explicit paths:
 | File import (Apple Health, WHOOP CSV, nutrition CSV) | User-selected files on disk | Read-only from disk |
 | Oura history import (opt-in build flag, §1.1b) | HTTPS OAuth + REST, `api.ouraring.com` → device | Read-only from your own Oura account |
 | Apple Health export, incl. iOS "Export for Shortcuts" | On-device, user-initiated | NOOP → your Apple Health, on your device only (§1.3) |
-| Desk display (this fork, iOS, off by default) | Bluetooth LE, encrypted, device → the one display you paired | Write-only: time, level, effort, steps ([Scope](SCOPE.md)) |
+| Desk display (this fork, iOS, off by default) | Bluetooth LE, encrypted, device ↔ the one display you paired | Out: time, level, effort, steps. In, on request: its room readings and study times, kept on the device ([Scope](SCOPE.md)) |
 | Self-hosted push (Experimental, Android, §1.1d) | HTTP(S), configured endpoint | One-way NOOP → user-owned receiver |
 
 The **network** paths are the opt-in AI Coach, the compile-time-optional Oura history import, the

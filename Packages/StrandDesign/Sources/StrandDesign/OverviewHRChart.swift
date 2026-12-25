@@ -72,6 +72,9 @@ public struct OverviewHRChart: View {
     public var points: [TrendPoint]
     public var sleep: SleepSpan?
     public var workouts: [WorkoutSpan]
+    /// Study phases of the desk display's focus timer: bands like the workouts', in their own colour. There can
+    /// be many short ones, so a badge only appears where the band has room for it.
+    public var studies: [WorkoutSpan]
     public var recovery: EdgeMarker?
     public var effort: EdgeMarker?
     public var gradient: Gradient
@@ -97,6 +100,7 @@ public struct OverviewHRChart: View {
 
     /// Tint for the workout glyph badges (NOOP's warm strain accent by default).
     public var workoutTint: Color
+    public var studyTint: Color
 
     private let averageValue: Double
 
@@ -104,6 +108,7 @@ public struct OverviewHRChart: View {
         points: [TrendPoint],
         sleep: SleepSpan? = nil,
         workouts: [WorkoutSpan] = [],
+        studies: [WorkoutSpan] = [],
         recovery: EdgeMarker? = nil,
         effort: EdgeMarker? = nil,
         gradient: Gradient = Gradient(colors: [StrandPalette.metricRose.opacity(0.55), StrandPalette.metricRose]),
@@ -113,6 +118,7 @@ public struct OverviewHRChart: View {
         showsHover: Bool = true,
         touchScrub: Bool = false,
         workoutTint: Color = StrandPalette.strain033,
+        studyTint: Color = TelosColor.focus,
         zoomDomain: Binding<ClosedRange<Date>?> = .constant(nil),
         zoomBounds: ClosedRange<Date>? = nil,
         valueFormat: @escaping (Double) -> String = { String(Int($0.rounded())) },
@@ -122,6 +128,7 @@ public struct OverviewHRChart: View {
         self.points = sorted
         self.sleep = sleep
         self.workouts = workouts
+        self.studies = studies
         self.recovery = recovery
         self.effort = effort
         self.gradient = gradient
@@ -131,6 +138,7 @@ public struct OverviewHRChart: View {
         self.showsHover = showsHover
         self.touchScrub = touchScrub
         self.workoutTint = workoutTint
+        self.studyTint = studyTint
         self._zoomDomain = zoomDomain
         self.zoomBounds = zoomBounds
         self.valueFormat = valueFormat
@@ -346,26 +354,9 @@ public struct OverviewHRChart: View {
         // Workout spans — a tinted band over each (merged, window-clipped) session plus a solid rule at
         // its start and a dashed rule at its end, so "why is HR different here" reads at a glance. Drawn
         // BEFORE the area/line so the data sits on top. Edges cut by the window get no rule (see WorkoutBand).
-        let bands = visibleWorkoutBands
-        ForEach(bands.indices, id: \.self) { i in
-            RectangleMark(
-                xStart: .value("Workout start", bands[i].start),
-                xEnd: .value("Workout end", bands[i].end)
-            )
-            .foregroundStyle(workoutTint.opacity(Self.workoutBandOpacity))
-        }
-        let startRules = bands.filter(\.startsInWindow).map(\.start)
-        ForEach(startRules.indices, id: \.self) { i in
-            RuleMark(x: .value("Workout start", startRules[i]))
-                .foregroundStyle(workoutTint.opacity(Self.workoutRuleOpacity))
-                .lineStyle(StrokeStyle(lineWidth: 1))
-        }
-        let endRules = bands.filter(\.endsInWindow).map(\.end)
-        ForEach(endRules.indices, id: \.self) { i in
-            RuleMark(x: .value("Workout end", endRules[i]))
-                .foregroundStyle(workoutTint.opacity(Self.workoutRuleOpacity))
-                .lineStyle(StrokeStyle(lineWidth: 1, dash: [3, 3]))
-        }
+        // Study phases the same way, underneath: a workout is the stronger reason for a heart rate.
+        spanMarks(Self.workoutBands(studies, clippedTo: xDomain), tint: studyTint)
+        spanMarks(visibleWorkoutBands, tint: workoutTint)
 
         // `.monotone`, not `.catmullRom`: a monotone cubic never overshoots past the real samples, so the
         // curve cannot draw a heart rate the strap never recorded.
@@ -410,6 +401,28 @@ public struct OverviewHRChart: View {
         }
     }
 
+    @ChartContentBuilder private func spanMarks(_ bands: [WorkoutBand], tint: Color) -> some ChartContent {
+        ForEach(bands.indices, id: \.self) { i in
+            RectangleMark(
+                xStart: .value("Workout start", bands[i].start),
+                xEnd: .value("Workout end", bands[i].end)
+            )
+            .foregroundStyle(tint.opacity(Self.workoutBandOpacity))
+        }
+        let startRules = bands.filter(\.startsInWindow).map(\.start)
+        ForEach(startRules.indices, id: \.self) { i in
+            RuleMark(x: .value("Workout start", startRules[i]))
+                .foregroundStyle(tint.opacity(Self.workoutRuleOpacity))
+                .lineStyle(StrokeStyle(lineWidth: 1))
+        }
+        let endRules = bands.filter(\.endsInWindow).map(\.end)
+        ForEach(endRules.indices, id: \.self) { i in
+            RuleMark(x: .value("Workout end", endRules[i]))
+                .foregroundStyle(tint.opacity(Self.workoutRuleOpacity))
+                .lineStyle(StrokeStyle(lineWidth: 1, dash: [3, 3]))
+        }
+    }
+
     // MARK: Overlay helpers
 
     /// Screen x for a date (plot-relative position offset into container coords). nil if off-scale.
@@ -444,6 +457,23 @@ public struct OverviewHRChart: View {
             placed(MarkerLabel(text: effort.label, color: effort.color),
                    atX: sx, topY: topY, width: estWidth(effort.label), plot: plot)
         }
+        // Study phases: the full badge, only the glyph, or nothing, by the room its band has.
+        ForEach(studies) { s in
+            if let x0 = xPos(max(s.start, xDomain.lowerBound), proxy, plot),
+               let x1 = xPos(min(s.end, xDomain.upperBound), proxy, plot), x1 - x0 >= 14 {
+                let name = s.label ?? ""
+                if !name.isEmpty, x1 - x0 >= estWidth(name, extra: 40) {
+                    placed(WorkoutBadge(symbol: s.symbol, name: name, tint: studyTint),
+                           atX: (x0 + x1) / 2, topY: plot.maxY - 14, width: estWidth(name, extra: 40), plot: plot)
+                } else {
+                    Image(systemName: s.symbol)
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(studyTint)
+                        .position(x: (x0 + x1) / 2, y: plot.maxY - 12)
+                        .allowsHitTesting(false)
+                }
+            }
+        }
         // One glyph + name chip per workout, centred over the VISIBLE part of its span (so it sits on the band, and a
         // workout outside the zoom window gets no glyph dragged to the plot edge). Vertically it floats
         // just above the metric's peak inside that part, or at the band top when there's no sample there.
@@ -472,7 +502,9 @@ public struct OverviewHRChart: View {
     /// (e.g. "17:42 · Running"), so an elevated stretch explains itself.
     private func hoverLabel(for date: Date) -> String {
         let time = dateFormat(date)
-        guard let w = Self.workout(at: date, in: workouts) else { return time }
+        guard let w = Self.workout(at: date, in: workouts) else {
+            return Self.workout(at: date, in: studies)?.label.map { "\(time) · \($0)" } ?? time
+        }
         let name = w.label ?? String(localized: "Workout", bundle: .module)
         return "\(time) · \(name)"
     }

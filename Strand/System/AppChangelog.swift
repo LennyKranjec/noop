@@ -7,7 +7,7 @@ enum AppChangelog {
 
     /// Bump this when you add a release below. The "What's New" sheet shows automatically when the
     /// stored last-seen version is behind this. (Decoupled from the bundle version on purpose.)
-    static let currentVersion = "12.1.8"
+    static let currentVersion = "12.1.9"
 
     struct Release: Identifiable {
         let version: String
@@ -19,6 +19,18 @@ enum AppChangelog {
 
     /// Newest first.
     static let releases: [Release] = [
+        Release(
+            version: "12.1.9",
+            title: "Your room, over time",
+            date: "December 2026",
+            items: [
+                "**The desk display's history:** Telos reads back what your display measured (CO₂, light, humidity, temperature) and keeps it on the phone for good.",
+                "**A room chart on Home:** the past night in the morning, the last 24 hours after noon. Tap it for 7 days, 30 days or everything, and switch single lines on or off.",
+                "**Study time from the display's timer** is marked in the room chart and in the all-day heart-rate chart, like workouts.",
+                "**When Charge is missing, Home says why,** and when it comes back.",
+                "**Desk display:** a Try again button when the pairing failed once.",
+            ]
+        ),
         Release(
             version: "12.1.8",
             title: "It says what it is waiting for",

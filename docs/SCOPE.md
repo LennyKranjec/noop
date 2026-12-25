@@ -69,15 +69,22 @@ reliable in real-world use.
 ## Fork exception — desk display (iOS)
 
 This fork can send four things to a small display the owner built and paired: the time of day, the level,
-effort with its target, and steps with their goal. It stays in scope only while all of these hold:
+effort with its target, and steps with their goal. On request it reads back what that display measured
+itself: its room readings (CO₂, temperature, humidity, light) and the study and break times of its focus
+timer. It stays in scope only while all of these hold:
 
 - **Off by default.** While it is off there is no Bluetooth central, no scan and no connection for it.
-- **One display, paired by code.** The app writes only over an encrypted link to the one paired display.
-- **Write-only and local.** Nothing is read back, and nothing goes to the internet or to a server.
+- **One display, paired by code.** The app writes and reads only over an encrypted link to the one paired
+  display.
+- **Local.** What is read back is stored in the app's own database on the phone (and in the backups the
+  owner makes). Nothing goes to the internet or to a server, and the AI Coach does not get it: these readings
+  show when someone is at home and asleep.
 - **Separate from the strap.** Its own central and restore identifier; the strap path never waits for it.
-- **No identifiers and no figures in the log.** Only connects, disconnects, and confirmed or rejected writes.
+- **No identifiers and no figures in the log.** Only connects, disconnects, confirmed or rejected writes, the
+  number of entries stored, and error codes.
 
-The code is `StrandiOS/System/DisplayLink.swift`, the format `StrandiOSShared/DisplayMessage.swift`.
+The code is `StrandiOS/System/DisplayLink.swift`; the format is `StrandiOSShared/DisplayMessage.swift` (sent) and
+`Packages/WhoopProtocol/Sources/WhoopProtocol/DisplayHistory.swift` (read back).
 
 ## Proposing a scope change
 

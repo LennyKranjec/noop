@@ -47,7 +47,8 @@
     "v43-coach-messages",
     "v44-ppg-waveform-base-code",
     "v45-rr-source-index",
-    "v46-lift-log"
+    "v46-lift-log",
+    "v47-display-history"
   ],
   "divergenceReasons": {
     "android-orphan-synced-column": "REAL COLUMN DRIFT: `synced` exists on Android only. GRDB's v10 note is explicit that stepSample gets no `synced` column ('unused; see StreamStore'), and v12's ppgHrSample never had one either; the Room entities copied the flag from the older per-second entities. Nothing reads it on Android \u2014 the per-row upload flag belongs to an upload path that does not exist there \u2014 so it is dead width, not divergent data. Removing it needs a Room table rebuild.",
@@ -579,6 +580,86 @@
       "primaryKey": [
         "deviceId",
         "startTs"
+      ],
+      "indices": []
+    },
+    "displayPhase": {
+      "platform": "ios_only",
+      "reason": "The owner's desk display is an iOS-only accessory of this fork (GRDB v47); Android has no link to it.",
+      "columns": [
+        {
+          "name": "endTs",
+          "affinity": "INTEGER",
+          "notNull": true,
+          "default": null
+        },
+        {
+          "name": "startTs",
+          "affinity": "INTEGER",
+          "notNull": true,
+          "default": null
+        },
+        {
+          "name": "kind",
+          "affinity": "INTEGER",
+          "notNull": true,
+          "default": null
+        },
+        {
+          "name": "flags",
+          "affinity": "INTEGER",
+          "notNull": true,
+          "default": null
+        },
+        {
+          "name": "plannedMin",
+          "affinity": "INTEGER",
+          "notNull": true,
+          "default": null
+        }
+      ],
+      "primaryKey": [
+        "endTs"
+      ],
+      "indices": []
+    },
+    "displayRoom": {
+      "platform": "ios_only",
+      "reason": "The owner's desk display is an iOS-only accessory of this fork (GRDB v47); Android has no link to it.",
+      "columns": [
+        {
+          "name": "ts",
+          "affinity": "INTEGER",
+          "notNull": true,
+          "default": null
+        },
+        {
+          "name": "co2Ppm",
+          "affinity": "INTEGER",
+          "notNull": false,
+          "default": null
+        },
+        {
+          "name": "temperatureDeciC",
+          "affinity": "INTEGER",
+          "notNull": false,
+          "default": null
+        },
+        {
+          "name": "humidityPct",
+          "affinity": "INTEGER",
+          "notNull": false,
+          "default": null
+        },
+        {
+          "name": "lux",
+          "affinity": "INTEGER",
+          "notNull": false,
+          "default": null
+        }
+      ],
+      "primaryKey": [
+        "ts"
       ],
       "indices": []
     },

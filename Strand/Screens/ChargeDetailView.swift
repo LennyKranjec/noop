@@ -482,6 +482,8 @@ struct ChargeDetailView: View {
 
     @EnvironmentObject private var repo: Repository
     @State private var model: ChargeDetailModel? = nil
+    /// What the day's Charge is missing, read only when the ring is empty.
+    @State private var gap: ChargeGap? = nil
     @State private var range: ChargeDetailRange = .month
     @State private var showGuide = false
 
@@ -517,6 +519,9 @@ struct ChargeDetailView: View {
             ChargeDetailBuilder.build(days: box.days, dayKey: dayKey, restPercent: rest)
         }
         model = built
+        // Today only: the sentences speak of last night and of when the value comes.
+        gap = figure.value == nil && dayKey == Repository.logicalDayKey(Date())
+            ? await ChargeGapReader.read(dayKey: dayKey, repo: repo) : nil
     }
 
     // MARK: Today's Charge
@@ -562,7 +567,7 @@ struct ChargeDetailView: View {
         case .own: return String(localized: "Own score from the night's data")
         case .whoop: return String(localized: "WHOOP's score for this night")
         case .stored: return String(localized: "The stored score for this day")
-        case .absent: return String(localized: "No Charge for this day yet")
+        case .absent: return gap?.text ?? String(localized: "No Charge for this day yet")
         }
     }
 

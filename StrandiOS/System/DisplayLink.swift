@@ -2,13 +2,16 @@ import Combine
 import CoreBluetooth
 import Foundation
 import UIKit
+import WhoopProtocol
+import WhoopStore
 
-/// Sends the clock, level, effort and steps to the owner's own desk display over Bluetooth.
+/// Sends the clock, level, effort and steps to the owner's own desk display over Bluetooth, and on request
+/// reads back what that display measured: its room readings and its focus timer's phases.
 ///
 /// ISOLATED from the strap: its own `CBCentralManager`, its own restore identifier, no reference to
-/// `BLEManager`. OFF BY DEFAULT, and while it is off there is no central, no scan and no connection. It only
-/// writes; there is nothing on the display to read. The bytes, and every "is a send due?" decision, live in
-/// `DisplayMessage`.
+/// `BLEManager`. OFF BY DEFAULT, and while it is off there is no central, no scan and no connection. The bytes,
+/// and every "is a send due?" decision, live in `DisplayMessage` and `DisplayHistory`; what is read back stays
+/// in the app's own store on this phone.
 @MainActor
 final class DisplayLink: NSObject, ObservableObject {
     static let shared = DisplayLink()
@@ -35,6 +38,8 @@ final class DisplayLink: NSObject, ObservableObject {
     @Published private(set) var lastConfirmedAt: Date?
     /// The last failure exactly as iOS reported it (error domain and code), or nil since the last success.
     @Published private(set) var lastError: String?
+    /// The display offers no history: older firmware, or iOS still holds the list from the first pairing.
+    @Published private(set) var historyMissing = false
 
     var isPaired: Bool { pairedID != nil }
 
@@ -66,14 +71,23 @@ final class DisplayLink: NSObject, ObservableObject {
     private static let restoreID = "com.openwhoop.ble.display"
     private static let serviceUUID = CBUUID(string: DisplayMessage.serviceUUID)
     private static let characteristicUUID = CBUUID(string: DisplayMessage.characteristicUUID)
+    private static let historyUUID = CBUUID(string: DisplayMessage.historyCharacteristicUUID)
     /// How long a pairing may search, and then again how long it may take from being found to confirmed.
     private static let pairingStepTimeout: TimeInterval = 60
     /// After the display rejects a write, how long to hold off before trying again on the same link.
     private static let rejectedWriteHold: TimeInterval = 60
+    /// The shortest time between two history requests on one link.
+    private static let historyRetry: TimeInterval = 30
+    /// After the display refuses a history request, how long to hold off.
+    private static let historyRefusedHold: TimeInterval = 600
+    /// Packets are stored together once none has followed for this long, or once this many are waiting.
+    private static let historyFlushDelay: TimeInterval = 1
+    private static let historyFlushEntries = 2_000
 
     private enum Write {
         case clock
         case telos(Data)
+        case history(Data)
     }
 
     private var central: CBCentralManager?
@@ -84,6 +98,21 @@ final class DisplayLink: NSObject, ObservableObject {
     private var inFlight: Write?
     private var confirmed: DisplayMessage.Confirmed?
     private var holdWritesUntil: Date = .distantPast
+
+    // History, for the current link only.
+    private var historyCharacteristic: CBCharacteristic?
+    private var historySubscribed = false
+    /// A request is wanted: on a fresh subscription, and again after a damaged run.
+    private var historyDue = false
+    private var historyRequestedAt: Date = .distantPast
+    private var historyReader: DisplayHistory.Reader?
+    private var pendingRoom: [DisplayRoomSample] = []
+    private var pendingPhases: [DisplayPhase] = []
+    private var pendingSkipped = 0
+    private var historyFlush: Task<Void, Never>?
+    private var historyWake: Task<Void, Never>?
+    /// Writes to the store run one after the other, and a new request waits for the last one.
+    private var historyStoring: Task<Void, Never>?
 
     private var isPairing = false
     private var pairingTimeout: Task<Void, Never>?
@@ -171,6 +200,19 @@ final class DisplayLink: NSObject, ObservableObject {
         confirmed = nil
         holdWritesUntil = .distantPast
         linkUpAt = nil
+        clearHistorySession()
+    }
+
+    private func clearHistorySession() {
+        // Whatever arrived intact is kept; the next request goes on from there.
+        flushHistory()
+        historyCharacteristic = nil
+        historySubscribed = false
+        historyDue = false
+        historyRequestedAt = .distantPast
+        historyReader = nil
+        historyWake?.cancel()
+        historyWake = nil
     }
 
     /// The status while no link is up and no pairing runs.
@@ -205,7 +247,18 @@ final class DisplayLink: NSObject, ObservableObject {
         searchForDisplay()
     }
 
-    /// Remove the stored display. iOS keeps its own pairing entry, which only the owner can remove.
+    /// One more try with the pairing as it is, for a link that failed once although iOS still knows the display.
+    func retryPairing() {
+        guard isEnabled, needsPairing, pairedID != nil, !isPairing else { return }
+        needsPairing = false
+        shortLinksInARow = 0
+        lastError = nil
+        makeCentralIfNeeded()
+        refreshIdleStatus()
+        connectToPaired()
+    }
+
+    /// Remove the stored display. What it measured stays stored. iOS keeps its own pairing entry, which only the owner can remove.
     func forget() {
         endPairing()
         dropLink()
@@ -214,6 +267,7 @@ final class DisplayLink: NSObject, ObservableObject {
         shortLinksInARow = 0
         lastError = nil
         lastConfirmedAt = nil
+        historyMissing = false
         defaults.removeObject(forKey: Key.lastConfirmedAt)
         refreshIdleStatus()
     }
@@ -403,7 +457,11 @@ final class DisplayLink: NSObject, ObservableObject {
     private func sendIfNeeded() {
         guard inFlight == nil, characteristic != nil, !isPairing, Date() >= holdWritesUntil else { return }
         let telos = DisplayMessage.telos(snapshot: WidgetSnapshot.load())
-        guard DisplayMessage.sendReason(telos: telos, confirmed: confirmed) != nil else { return }
+        guard DisplayMessage.sendReason(telos: telos, confirmed: confirmed) != nil else {
+            // The figures come first; the history asks only when they are up to date.
+            requestHistoryIfDue()
+            return
+        }
         write(.clock)
     }
 
@@ -413,7 +471,7 @@ final class DisplayLink: NSObject, ObservableObject {
         switch message {
         case .clock:
             display.writeValue(DisplayMessage.clock(), for: characteristic, type: .withResponse)
-        case .telos(let data):
+        case .telos(let data), .history(let data):
             display.writeValue(data, for: characteristic, type: .withResponse)
         }
     }
@@ -424,6 +482,7 @@ final class DisplayLink: NSObject, ObservableObject {
         switch message {
         case .clock:
             if isPairing { finishPairing(with: peripheral) }
+            subscribeToHistory(on: peripheral)
             // Built only now, so a figure that moved while the clock was on its way is already in it.
             write(.telos(DisplayMessage.telos(snapshot: WidgetSnapshot.load())))
         case .telos(let data):
@@ -433,19 +492,170 @@ final class DisplayLink: NSObject, ObservableObject {
             lastConfirmedAt = now
             defaults.set(now, forKey: Key.lastConfirmedAt)
             sendIfNeeded()
+        case .history:
+            sendIfNeeded()
         }
     }
 
-    private func writeRejected(_ error: Error) {
+    private func writeRejected(_ error: Error, of message: Write) {
         let code = Self.code(of: error)
         log("write rejected: \(code)")
         if isPairing {
             failPairing(code)
         } else if Self.isPairingInvalid(error) {
             markNeedsPairing(code)
+        } else if case .history = message {
+            // The figures must not wait for a refused request; ask again much later.
+            historyReader = nil
+            historyDue = true
+            historyRequestedAt = Date().addingTimeInterval(Self.historyRefusedHold - Self.historyRetry)
         } else {
             lastError = code
             holdWritesUntil = Date().addingTimeInterval(Self.rejectedWriteHold)
+        }
+    }
+
+    // MARK: - Reading back the history
+
+    /// Only after a confirmed write: the link is encrypted then, and the display sends on no other.
+    private func subscribeToHistory(on peripheral: CBPeripheral) {
+        guard let historyCharacteristic, !historySubscribed else { return }
+        if historyCharacteristic.isNotifying {
+            // A link iOS restored is still subscribed. The figures being written now lead on to the request.
+            historySubscribed = true
+            historyDue = true
+        } else {
+            peripheral.setNotifyValue(true, for: historyCharacteristic)
+        }
+    }
+
+    /// Ask for everything newer than what is stored. The answer starts a fresh sequence.
+    private func requestHistoryIfDue() {
+        guard historySubscribed, historyDue, inFlight == nil else { return }
+        let wait = historyRequestedAt.addingTimeInterval(Self.historyRetry).timeIntervalSinceNow
+        guard wait <= 0 else {
+            wakeForHistory(after: wait)
+            return
+        }
+        historyDue = false
+        historyRequestedAt = Date()
+        let link = historyCharacteristic
+        Task { [weak self] in
+            guard let self else { return }
+            // The last packets must be stored first, or "since" would ask for them again.
+            await self.historyStoring?.value
+            guard let store = await self.repo?.storeHandle() else { return self.historyFailed("store not available") }
+            let now = Int(Date().timeIntervalSince1970)
+            do {
+                let newest = try await store.displayHistoryNewest(now: now)
+                guard self.historySubscribed, self.historyCharacteristic === link else { return }
+                // A write of the figures may have started meanwhile; its confirmation comes back here.
+                guard self.inFlight == nil else {
+                    self.historyRequestedAt = .distantPast
+                    self.historyDue = true
+                    return
+                }
+                self.historyReader = DisplayHistory.Reader()
+                self.write(.history(Data(DisplayHistory.request(roomSince: newest.room, phasesSince: newest.phase, now: now))))
+            } catch {
+                self.historyFailed("store read \(Self.code(of: error))")
+            }
+        }
+    }
+
+    private func wakeForHistory(after seconds: TimeInterval) {
+        guard historyWake == nil else { return }
+        historyWake = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(max(0.1, seconds) * 1_000_000_000))
+            guard !Task.isCancelled, let self else { return }
+            self.historyWake = nil
+            self.sendIfNeeded()
+        }
+    }
+
+    /// Discard the rest of this run and ask again from what is stored, no sooner than `historyRetry`.
+    private func historyFailed(_ reason: String) {
+        log("history: \(reason), asking again")
+        historyReader = nil
+        guard historySubscribed else { return }
+        historyDue = true
+        sendIfNeeded()
+    }
+
+    private func historyArrived(_ data: Data) {
+        guard var reader = historyReader else { return }
+        do {
+            let packet = try reader.read([UInt8](data), now: Int(Date().timeIntervalSince1970))
+            historyReader = reader
+            switch packet {
+            case .room(let samples, let skipped)?:
+                pendingRoom += samples
+                pendingSkipped += skipped
+                flushHistorySoon()
+            case .phases(let phases, let skipped)?:
+                pendingPhases += phases
+                pendingSkipped += skipped
+                flushHistorySoon()
+            case .status?:
+                flushHistory()
+                // It also wakes a suspended app every few minutes: the moment to bring the figures up to date.
+                sendIfNeeded()
+            case .unknown?:
+                break
+            case nil:
+                // Packets go by, but the answer to our request never began.
+                if reader.isIntact, Date().timeIntervalSince(historyRequestedAt) >= Self.historyRetry {
+                    historyFailed("no first packet")
+                }
+            }
+        } catch {
+            flushHistory()
+            historyFailed("damaged packet (\(error))")
+        }
+    }
+
+    private func flushHistorySoon() {
+        historyFlush?.cancel()
+        if pendingRoom.count + pendingPhases.count >= Self.historyFlushEntries {
+            flushHistory()
+            return
+        }
+        historyFlush = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(Self.historyFlushDelay * 1_000_000_000))
+            guard !Task.isCancelled else { return }
+            self?.flushHistory()
+        }
+    }
+
+    /// Store what has arrived, in one transaction.
+    private func flushHistory() {
+        historyFlush?.cancel()
+        historyFlush = nil
+        guard !pendingRoom.isEmpty || !pendingPhases.isEmpty || pendingSkipped > 0 else { return }
+        let room = pendingRoom, phases = pendingPhases, skipped = pendingSkipped
+        pendingRoom = []
+        pendingPhases = []
+        pendingSkipped = 0
+        let previous = historyStoring
+        // Finishing the write must not depend on iOS leaving the app awake.
+        let background = UIApplication.shared.beginBackgroundTask(withName: "display history")
+        historyStoring = Task { [weak self] in
+            await previous?.value
+            if let self, let store = await self.repo?.storeHandle() {
+                do {
+                    try await store.upsertDisplayHistory(room: room, phases: phases)
+                    // Not for the single reading that follows every five minutes.
+                    if room.count > 1 || !phases.isEmpty || skipped > 0 {
+                        self.log("history: stored \(room.count) room entries, \(phases.count) phases, skipped \(skipped)")
+                    }
+                    if !room.isEmpty || !phases.isEmpty {
+                        NotificationCenter.default.post(name: .displayHistoryStored, object: nil)
+                    }
+                } catch {
+                    self.historyFailed("store write \(Self.code(of: error))")
+                }
+            }
+            if background != .invalid { UIApplication.shared.endBackgroundTask(background) }
         }
     }
 
@@ -523,7 +733,7 @@ extension DisplayLink: @preconcurrency CBPeripheralDelegate {
             discoveryFailed(error, on: peripheral)
             return
         }
-        peripheral.discoverCharacteristics([Self.characteristicUUID], for: service)
+        peripheral.discoverCharacteristics([Self.characteristicUUID, Self.historyUUID], for: service)
     }
 
     func peripheral(_ peripheral: CBPeripheral, didDiscoverCharacteristicsFor service: CBService, error: Error?) {
@@ -534,6 +744,11 @@ extension DisplayLink: @preconcurrency CBPeripheralDelegate {
             return
         }
         characteristic = found
+        // Optional: without it everything works as before, there is only no history.
+        historyCharacteristic = service.characteristics?.first(where: {
+            $0.uuid == Self.historyUUID && $0.properties.contains(.notify)
+        })
+        historyMissing = historyCharacteristic == nil
         // Writing to the protected characteristic is also what makes iOS ask for the code while pairing.
         write(.clock)
     }
@@ -543,6 +758,7 @@ extension DisplayLink: @preconcurrency CBPeripheralDelegate {
               invalidatedServices.contains(where: { $0.uuid == Self.serviceUUID }) else { return }
         characteristic = nil
         inFlight = nil
+        clearHistorySession()
         peripheral.discoverServices([Self.serviceUUID])
     }
 
@@ -550,10 +766,31 @@ extension DisplayLink: @preconcurrency CBPeripheralDelegate {
         guard peripheral.identifier == display?.identifier, let message = inFlight else { return }
         inFlight = nil
         if let error {
-            writeRejected(error)
+            writeRejected(error, of: message)
         } else {
             writeConfirmed(message, on: peripheral)
         }
+    }
+
+    func peripheral(_ peripheral: CBPeripheral, didUpdateNotificationStateFor characteristic: CBCharacteristic,
+                    error: Error?) {
+        guard peripheral.identifier == display?.identifier, characteristic.uuid == Self.historyUUID else { return }
+        if let error {
+            // The figures do not depend on it; the next link tries again.
+            log("history: subscription failed: \(Self.code(of: error))")
+        } else if characteristic.isNotifying {
+            historySubscribed = true
+            historyDue = true
+            sendIfNeeded()
+        } else {
+            historySubscribed = false
+        }
+    }
+
+    func peripheral(_ peripheral: CBPeripheral, didUpdateValueFor characteristic: CBCharacteristic, error: Error?) {
+        guard peripheral.identifier == display?.identifier, characteristic.uuid == Self.historyUUID,
+              error == nil, let data = characteristic.value else { return }
+        historyArrived(data)
     }
 
     private func discoveryFailed(_ error: Error?, on peripheral: CBPeripheral) {

@@ -1,5 +1,6 @@
 import SwiftUI
 import StrandDesign
+import StrandAnalytics
 import WhoopStore
 
 // MARK: - Deep Timeline (full-day, full-resolution metric viewer) — #575
@@ -59,6 +60,7 @@ struct FullDayChartView: View {
     // window itself), keeping the zoom/pan re-read path untouched.
     @State private var sleepSpan: OverviewHRChart.SleepSpan? = nil
     @State private var workoutSpans: [OverviewHRChart.WorkoutSpan] = []
+    @State private var studySpans: [OverviewHRChart.WorkoutSpan] = []
     /// The visible window the chart's gestures mutate. nil → full day (the chart falls back to `dayBounds`).
     @State private var zoomDomain: ClosedRange<Date>? = nil
     @State private var loading = true
@@ -253,6 +255,7 @@ struct FullDayChartView: View {
             // metric's peak inside the workout window, and the chart clamps both into the zoom window.
             sleep: sleepSpan,
             workouts: workoutSpans,
+            studies: studySpans,
             gradient: gradientFor(metric),
             valueRange: valueRange(displayPoints),
             xRange: dayBounds,
@@ -433,6 +436,16 @@ struct FullDayChartView: View {
         // The pure, headless-tested selection (StrandDesignTests) — window = the shown DAY, not the zoom.
         sleepSpan = OverviewHRChart.mainSleep(sleepCandidates, overlapping: dayBounds)
         workoutSpans = OverviewHRChart.workouts(workoutCandidates, overlapping: dayBounds)
+        // Study phases from the desk display, when there is one.
+        let bounds = dayBounds
+        let phases = (try? await repo.storeHandle()?.displayPhases(
+            from: Int(bounds.lowerBound.timeIntervalSince1970), to: Int(bounds.upperBound.timeIntervalSince1970))) ?? []
+        guard !Task.isCancelled else { return }
+        studySpans = RoomHistory.spans(phases, kind: .study).map {
+            .init(start: Date(timeIntervalSince1970: TimeInterval($0.start)),
+                  end: Date(timeIntervalSince1970: TimeInterval($0.end)),
+                  symbol: "book.fill", label: String(localized: "Study time"))
+        }
     }
 
     /// "H:MM" for a duration in seconds (e.g. a 6h06m night → "6:06") — mirrors TodayView.hoursMinutes

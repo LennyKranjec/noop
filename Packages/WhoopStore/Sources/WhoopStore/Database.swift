@@ -1091,6 +1091,27 @@ extension WhoopStore {
             try db.create(index: "idx_liftSet_session_ord", on: "liftSet",
                           columns: ["sessionId", "ord"], options: [.ifNotExists])
         }
+        // v47: the history of the owner's desk display (iOS only, see DisplayHistoryStore.swift). No
+        // deviceId: there is one display, and pairing it again must not split what it measured. A value the
+        // display did not have is NULL, never 0.
+        migrator.registerMigration("v47-display-history") { db in
+            try db.create(table: "displayRoom", options: [.ifNotExists]) { t in
+                t.column("ts", .integer).notNull()          // start of the 5 minutes, unix seconds
+                t.column("co2Ppm", .integer)
+                t.column("temperatureDeciC", .integer)      // tenths of a degree Celsius
+                t.column("humidityPct", .integer)
+                t.column("lux", .integer)
+                t.primaryKey(["ts"])
+            }
+            try db.create(table: "displayPhase", options: [.ifNotExists]) { t in
+                t.column("endTs", .integer).notNull()       // unix seconds; the display's own key
+                t.column("startTs", .integer).notNull()
+                t.column("kind", .integer).notNull()        // 1 study, 2 break
+                t.column("flags", .integer).notNull()       // bit 0 stopped itself, bit 1 power loss
+                t.column("plannedMin", .integer).notNull()
+                t.primaryKey(["endTs"])
+            }
+        }
         return migrator
     }
 }

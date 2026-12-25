@@ -2,8 +2,9 @@ import Foundation
 
 /// The wire format of the desk display: the ONE place that knows its UUIDs, byte layout and limits.
 ///
-/// The display is the owner's own BLE peripheral. The app only ever WRITES to it, and the format is fixed by
-/// the display's firmware: one message per write, exact length, little-endian. A value outside its limits
+/// The display is the owner's own BLE peripheral. This is what the app WRITES to it; what the display hands
+/// back on request is `DisplayHistory` (WhoopProtocol). The format is fixed by the display's firmware: one
+/// message per write, exact length, little-endian. A value outside its limits
 /// makes the display drop the WHOLE message without telling us, so every figure is clamped here.
 ///
 /// Pure Foundation (no CoreBluetooth), so the bytes and every "do we have to send now?" decision are testable.
@@ -14,6 +15,8 @@ public enum DisplayMessage {
 
     public static let serviceUUID = "7E105A00-3C1D-4B7E-9A52-6D1F0C8E2B01"
     public static let characteristicUUID = "7E105A01-3C1D-4B7E-9A52-6D1F0C8E2B01"
+    /// Notify only, and silent until asked. A display with older firmware does not have it.
+    public static let historyCharacteristicUUID = "7E105A02-3C1D-4B7E-9A52-6D1F0C8E2B01"
 
     // MARK: - Layout
 

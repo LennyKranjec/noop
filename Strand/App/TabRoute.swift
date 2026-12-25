@@ -42,6 +42,8 @@ enum TabRoute: Hashable {
     case lookAhead
     /// The Charge detail (Home's Charge ring). Carries the ring's own figure so the two never disagree.
     case charge(ChargeHeroFigure)
+    /// The desk display's readings over time (Home's room part).
+    case room
 }
 
 // MARK: - Pushing a route onto the enclosing tab's path
@@ -136,6 +138,7 @@ extension View {
         case .lookAhead: LookAheadDestination()
         // Reads `Repository` as an environment object, like Stress and Sleep above.
         case .charge(let figure): ChargeDetailView(figure: figure)
+        case .room: RoomHistoryView()
         }
     }
 }

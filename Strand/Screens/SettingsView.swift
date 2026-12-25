@@ -3357,7 +3357,7 @@ private struct DeskDisplayCard: View {
         SettingsSection(
             icon: "display",
             title: "Desk display",
-            blurb: "Sends your level, effort and steps over Bluetooth to a display you own. Off by default. Nothing goes to the internet."
+            blurb: "Sends your level, effort and steps over Bluetooth to a display you own, and reads back its room readings and study times. Off by default. Nothing goes to the internet."
         ) {
             VStack(alignment: .leading, spacing: NoopMetrics.space3) {
                 Toggle(isOn: Binding(get: { link.isEnabled }, set: { link.setEnabled($0) })) {
@@ -3380,6 +3380,13 @@ private struct DeskDisplayCard: View {
                         caption("Last confirmed transfer: \(at.formatted(date: .abbreviated, time: .shortened))")
                     }
                     if let error = link.lastError { caption("Last problem: \(error)") }
+                    if link.status == .connected, link.historyMissing {
+                        caption("The display's history is not visible yet. Turn Bluetooth off and on once. If that does not help, remove the entry \"Display\" in the iOS Bluetooth settings and pair again.")
+                    }
+                    // First, because it costs nothing: a link can fail once with the pairing intact.
+                    if link.status == .needsPairing {
+                        NoopButton("Try again", systemImage: "arrow.clockwise", kind: .secondary) { link.retryPairing() }
+                    }
                     if showsPair || showsForget {
                         HStack(spacing: NoopMetrics.space3) {
                             if showsPair {

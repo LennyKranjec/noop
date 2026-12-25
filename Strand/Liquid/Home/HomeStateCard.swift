@@ -15,6 +15,7 @@ import StrandAnalytics
 //   · Training — while a workout runs.
 //   · The room — temperature · humidity, judged for the window the room is in (`RoomClimatePlan`: focus
 //               by day, sleep in the evening), small, under a hairline. Only with a sensor and a reading.
+//   · The desk display's readings and their chart (`RoomHistoryTile`), as soon as it has delivered any.
 //
 // EVERY TIME COMES FROM THE WEARER'S OWN STORES at runtime (routines, sleep plan); none is written here.
 // With no routines at all the card says where to set them.
@@ -157,6 +158,8 @@ struct HomeStateCard: View {
     let workoutActive: Bool
     /// The room row's tap: the bedroom settings, as the old bedroom tile did.
     let onOpenRoom: () -> Void
+    /// The desk display's part: its chart over time.
+    let onOpenRoomHistory: () -> Void
 
     /// Re-read on appearance (the wearer edits them under More → Routines).
     @State private var routines = CoachRoutines.read()
@@ -186,7 +189,19 @@ struct HomeStateCard: View {
         let snap = HomeStatePlanner.snapshot(minute: RoomClimateSchedule.minuteOfDay(now, Calendar.current),
                                              routines: routines, sleep: sleepTimes(now: now),
                                              workoutActive: workoutActive)
-        return VStack(alignment: .leading, spacing: TelosSpace.s) {
+        // The display's part brings its own gap, so without a display nothing is left behind.
+        return VStack(alignment: .leading, spacing: 0) {
+            state(snap, now: now)
+            RoomHistoryTile(onOpen: onOpenRoomHistory)
+        }
+        .padding(.vertical, TelosSpace.m)
+        .padding(.horizontal, TelosSpace.l)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(NoopPanelSurface(cornerRadius: TelosRadius.card, elevated: true))
+    }
+
+    private func state(_ snap: HomeStateSnapshot, now: Date) -> some View {
+        VStack(alignment: .leading, spacing: TelosSpace.s) {
             header(snap)
             if !snap.steps.isEmpty {
                 VStack(alignment: .leading, spacing: TelosSpace.xxs) {
@@ -209,10 +224,6 @@ struct HomeStateCard: View {
                 roomRow(room, now: now)
             }
         }
-        .padding(.vertical, TelosSpace.m)
-        .padding(.horizontal, TelosSpace.l)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(NoopPanelSurface(cornerRadius: TelosRadius.card, elevated: true))
     }
 
     private func header(_ snap: HomeStateSnapshot) -> some View {

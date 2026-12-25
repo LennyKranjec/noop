@@ -47,6 +47,8 @@ struct TodayTrioHeroView: View {
     let scores: [HeroScore]
     /// The day these figures are actually from, when it is NOT the day on screen (a carried cloud day).
     var carriedFrom: String? = nil
+    /// Why there is no Charge, when there is none (`ChargeGap.text`).
+    var chargeNote: String? = nil
     let onTapScore: (Int) -> Void
 
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -97,6 +99,23 @@ struct TodayTrioHeroView: View {
                 .padding(.vertical, TelosSpace.s)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background(TelosColor.surfaceInset.opacity(0.55))
+            }
+
+            if let chargeNote {
+                HStack(alignment: .firstTextBaseline, spacing: 5) {
+                    Image(systemName: "bolt.slash")
+                        .font(.system(size: 9, weight: .semibold))
+                        .accessibilityHidden(true)
+                    Text(verbatim: chargeNote)
+                        .font(TelosType.caption)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .foregroundStyle(TelosColor.textSecondary)
+                .padding(.horizontal, TelosSpace.l)
+                .padding(.vertical, TelosSpace.s)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(TelosColor.surfaceInset.opacity(0.55))
+                .accessibilityElement(children: .combine)
             }
         }
         // Clipped to the panel's curve so the footer band's square corners never poke past it.

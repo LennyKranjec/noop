@@ -66,6 +66,8 @@ struct LiquidTodayView: View {
     /// True when `cloudDay` is a CARRIED earlier day rather than the selected one. The hero's footer
     /// shows that day's date, which is what makes the carry honest rather than a silent substitution.
     @State private var cloudIsCarried = false
+    /// What today's Charge is missing, read only when there is none.
+    @State private var chargeGap: ChargeGap?
     @State private var showBedroomSettings = false
     // THE ROOM is drawn by the hero's own pill leaves (`HomeContextPillRow`, `HomeWindowAdvicePill`), which
     // observe `BedroomClimate` themselves — this screen no longer observes it for one flag (§2.1 rule 5).
@@ -991,7 +993,8 @@ struct LiquidTodayView: View {
                     StateMissionCard(mission: mission, navigate: { openRoute($0) })
                 }
             } else if selectedDayOffset == 0 {
-                HomeStateCard(workoutActive: workoutActive, onOpenRoom: { showBedroomSettings = true })
+                HomeStateCard(workoutActive: workoutActive, onOpenRoom: { showBedroomSettings = true },
+                              onOpenRoomHistory: { openRoute(.room) })
                     // What the bedroom tile used to fetch on appearance: the typical night, a fresh reading.
                     .reloadTask(id: 0) {
                         await RoomClimatePlan.refreshTypical(repo: repo)
@@ -1019,14 +1022,18 @@ struct LiquidTodayView: View {
         // nothing until a sensor is set up).
         case .hydrationNutrition:
             if selectedDayOffset == 0 {
-                HydrationTileView(
-                    refreshKey: repo.nutritionSeq,
-                    onOpen: { openRoute(.hydration) })
+                let showsRoom = MissionsFeature.enabled || !sectionOrder.contains(.dailyMission)
+                VStack(spacing: 0) {
+                    HydrationTileView(
+                        refreshKey: repo.nutritionSeq,
+                        onOpen: { openRoute(.hydration) })
+                    if showsRoom { RoomHistoryTile(isFramed: true, onOpen: { openRoute(.room) }) }
+                }
                 if NutritionTileView.enabled {
                     NutritionTileView(refreshKey: repo.nutritionSeq)
                 }
                 // The room lives in the STATE card while that card is shown; the tile only otherwise.
-                if MissionsFeature.enabled || !sectionOrder.contains(.dailyMission) {
+                if showsRoom {
                     BedroomClimateTileView(onOpen: { showBedroomSettings = true })
                 }
             }
@@ -1121,6 +1128,7 @@ struct LiquidTodayView: View {
         TodayTrioHeroView(
             scores: heroScores,
             carriedFrom: heroIsCarried ? heroDateLabel : nil,
+            chargeNote: heroCharge == nil ? chargeGap?.text : nil,
             onTapScore: { index in
                 switch index {
                 case 0: openRoute(.sleep)
@@ -2434,6 +2442,9 @@ struct LiquidTodayView: View {
             cloudIsCarried = false
         }
         cloudSleepScore = await repo.whoopCloudSleepScore(day: cloudDay?.day ?? key)
+        // Today only: the sentences speak of last night and of when the value comes.
+        chargeGap = heroCharge == nil && selectedDayOffset == 0
+            ? await ChargeGapReader.read(dayKey: key, repo: repo) : nil
 
         // FORCED. `loadCloudDay` runs on a deliberate refresh — a pull, a day change, a sync landing —
         // and on every one of those the wearer has asked to be brought up to date. The staleness gate
