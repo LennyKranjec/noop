@@ -2340,6 +2340,24 @@ final class IntelligenceEngine: ObservableObject {
         Self.mergeNightlyIntoHistory(&histHrvByDay, nightlyHrvByDay)
         Self.mergeNightlyIntoHistory(&histRhrByDay, nightlyRhrByDay)
         Self.mergeNightlyIntoHistory(&histRespByDay, nightlyRespByDay)
+        // THE NIGHTS NEITHER OF THOSE HOLDS. The import ends on its export day and this pass scores only its
+        // own window, so a wearer whose WHOOP account was disconnected had a handful of nights to be judged
+        // against, or none, and no Charge although HRV was measured. Two more records fill the gaps, never
+        // overwriting a value: the app's own banked nights from BEFORE the window, then the nights WHOOP's
+        // cloud delivered while it was connected (WHOOP's own readings, the scale the import has).
+        let oldestScanKey = scanDays.last.map { AnalyticsEngine.dayString(Int($0.start.timeIntervalSince1970),
+                                                                          offsetSec: $0.utcOffsetSeconds) }
+            ?? AnalyticsEngine.dayString(oldestScanStart, offsetSec: tzOffset)
+        let bankedNights = ((try? await store.dailyMetrics(deviceId: computedId, from: "0000-01-01",
+                                                           to: oldestScanKey)) ?? [])
+            .filter { $0.day < oldestScanKey }
+        let cloudNights = (try? await store.dailyMetrics(deviceId: WhoopCloudSync.sourceId, from: "0000-01-01",
+                                                         to: "9999-12-31")) ?? []
+        for rows in [bankedNights, cloudNights] {
+            Baselines.backfill(&histHrvByDay, with: rows.map { (day: $0.day, value: $0.avgHrv) })
+            Baselines.backfill(&histRhrByDay, with: rows.map { (day: $0.day, value: $0.restingHr.map(Double.init)) })
+            Baselines.backfill(&histRespByDay, with: rows.map { (day: $0.day, value: $0.respRateBpm) })
+        }
         // Which SOURCE measured each night's respiration — the input `Baselines.deviceEraEpoch` (#459)
         // needs, and respiration is now a metric that requires it: a WHOOP export reports its OWN measured
         // rate (~16.1 for this history) while an Oura ring reports the rate its firmware measured (~14.6),

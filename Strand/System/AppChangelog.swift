@@ -26,6 +26,9 @@ enum AppChangelog {
             items: [
                 "**Desk display:** Telos can send the time, your Level, Effort and steps over Bluetooth to your own display, also in the background. Off by default, under Settings, Desk display.",
                 "**Only to the display you paired** with its code. Nothing goes to the internet.",
+                "**Charge without a WHOOP account:** it now also compares your night with your older nights and the ones WHOOP delivered before, so it no longer stays empty.",
+                "**The weakest points at the top follow your values:** ranked metric by metric and read again whenever a night or a workout lands.",
+                "**A shorter ring card** without the WHOOP line under Charge.",
             ]
         ),
         Release(

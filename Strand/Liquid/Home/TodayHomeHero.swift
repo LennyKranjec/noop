@@ -99,7 +99,7 @@ struct HomeLevelOrbRow: View {
     /// THE WEAKEST PARTS, FRAMED (owner, 2026-12): a thin dashed rounded box in a soft warning tint. Static;
     /// no box when there are no levers to show.
     @ViewBuilder private var leverFrame: some View {
-        if !(trend?.now?.levers() ?? []).isEmpty {
+        if !(trend?.shownLevers ?? []).isEmpty {
             LevelLeverCluster(trend: trend, alignment: .leading)
                 .padding(TelosSpace.xs)
                 .background(TelosColor.critical.opacity(0.06),

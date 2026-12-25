@@ -162,8 +162,62 @@ final class LevelBarModel: ObservableObject {
     /// and the day they matter for is always the one before a day that has just begun.
     private var cachedSeries: (key: String, width: Int, series: LevelSeries)?
 
+    /// What would move the level most, from the values as they stand (see `refreshLevers`).
+    private(set) var levers: [MetricLever] = []
+    /// The readings `levers` were worked out from.
+    private var leversKey: String?
+    /// The day's last levers, so a launch opens on them instead of on the morning's.
+    private static let leversStoreKey = "level.liveLevers.v1"
+    private struct StoredLevers: Codable {
+        let day: String
+        let levers: [MetricLever]
+    }
+
     init(ledger: LevelLedger = .shared) {
         self.ledger = ledger
+        if let data = UserDefaults.standard.data(forKey: Self.leversStoreKey),
+           let stored = try? JSONDecoder().decode(StoredLevers.self, from: data),
+           stored.day == LevelWiring.key(from: Date()) {
+            levers = stored.levers
+        }
+    }
+
+    /// Work out the levers again when a reading behind them has changed.
+    ///
+    /// THE LEVEL IS HELD FOR THE DAY, THE LEVERS ARE NOT (owner, 2026-12). They used to be read off the
+    /// frozen level, so a night that landed later changed nothing until the next morning. The inputs are the
+    /// level's own 7-day means and loads, taken for today.
+    ///
+    /// PERF: keyed on the readings themselves, not on the refresh counter: a refresh that brought only steps
+    /// or heart rate reads nothing here.
+    private func refreshLevers(repo: Repository, calendar: Calendar, generation gen: Int) async {
+        let today = LevelWiring.key(from: Date(), calendar: calendar)
+        let from = LevelWiring.shift(today, -LevelEngine.rollingDays, calendar) ?? today
+        func fingerprint() -> String {
+            var key = "\(today)|\(repo.workoutsSeq)"
+            for d in repo.days where d.day >= from && d.day <= today {
+                key += "|\(d.day),\(d.avgHrv ?? -1),\(d.restingHr ?? -1),\(d.respRateBpm ?? -1)"
+                key += ",\(d.totalSleepMin ?? -1),\(d.deepMin ?? -1),\(d.remMin ?? -1)"
+            }
+            return key
+        }
+        guard fingerprint() != leversKey else { return }
+        let series = await readSeries(repo: repo, backfill: false)
+        guard gen == generation, !dataInFlight() else { return }
+        let key = fingerprint()
+        let days = repo.days
+        let baselines = LevelBaselineStore.resolve {
+            LevelWiring.baselineHistory(days: days, series: series, calendar: calendar)
+        }
+        let inputs = LevelLedger.sanitized(LevelWiring.dayInputs(byDay: LevelWiring.byDay(days), day: today,
+                                                                 series: series, calendar: calendar))
+        let next = LevelDrivers.metricLevers(inputs: inputs, baselines: baselines)
+        leversKey = key
+        guard next != levers else { return }
+        levers = next
+        if let data = try? JSONEncoder().encode(StoredLevers(day: today, levers: next)) {
+            UserDefaults.standard.set(data, forKey: Self.leversStoreKey)
+        }
     }
 
     /// Load today's level and the two comparison points, unless nothing has changed since last time.
@@ -227,6 +281,11 @@ final class LevelBarModel: ObservableObject {
             scheduleRetry(repo: repo)
         }
         publish(calendar: calendar)
+        if LevelLedger.maySettle(rescoreDone: rescoreDone, dataInFlight: dataInFlight()) {
+            await refreshLevers(repo: repo, calendar: calendar, generation: gen)
+            guard gen == generation else { return false }
+            publish(calendar: calendar)
+        }
         if let span = historySpan { rebuildHistory(spanDays: span, calendar: calendar) }
         if rescoreDone { bookSettleCheck(repo: repo, calendar: calendar) }
         return true
@@ -468,7 +527,8 @@ final class LevelBarModel: ObservableObject {
             // PENDING UNTIL IT IS TODAY'S: the current day's entry is missing, OR the current day is not
             // today — before the morning flow the level day is yesterday, and its entry, written or not,
             // is not this morning's number.
-            pendingToday: LevelDayFreeze.isPendingToday(ledger: ledger, now: now, calendar: calendar)
+            pendingToday: LevelDayFreeze.isPendingToday(ledger: ledger, now: now, calendar: calendar),
+            levers: levers
         )
         if nextTrend != trend { trend = nextTrend }
         publishBests(through: base, calendar: calendar)

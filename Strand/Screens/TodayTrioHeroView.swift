@@ -35,7 +35,7 @@ struct HeroScore: Identifiable {
     var target: Double? = nil
     /// The small glyph under the label.
     let glyph: String
-    /// The secondary line under the glyph ("Asleep 7h 48m", "Solid", "Typical range ≤ 72").
+    /// The secondary line under the glyph ("Asleep 7h 48m", "Typical range ≤ 72").
     var secondary: String? = nil
     var confidence: TelosConfidence = .solid
     var isCarried: Bool = false
@@ -77,7 +77,9 @@ struct TodayTrioHeroView: View {
                             .frame(maxWidth: .infinity)
                     }
                 }
-                .padding(.vertical, TelosSpace.l)
+                // Tighter under the rings (owner, 2026-12): no empty band at the foot of the panel.
+                .padding(.top, TelosSpace.m)
+                .padding(.bottom, TelosSpace.s)
                 .padding(.horizontal, TelosSpace.s)
             }
 
@@ -113,7 +115,7 @@ private struct HeroRingColumn: View {
     private let ringSize: CGFloat = 96
 
     var body: some View {
-        VStack(spacing: TelosSpace.s) {
+        VStack(spacing: 6) {
             TelosRing(value: score.value, scale: score.scale, color: score.tint, diameter: ringSize,
                       format: score.format, unit: score.unit, target: score.target,
                       confidence: score.confidence, isCarried: score.isCarried,
@@ -132,9 +134,9 @@ private struct HeroRingColumn: View {
                 Text(verbatim: secondary)
                     .font(TelosType.caption)
                     .foregroundStyle(TelosColor.textSecondary)
-                    .multilineTextAlignment(.center)
-                    .lineLimit(2)
-                    .minimumScaleFactor(0.8)
+                    // One line: a second one under a single ring made the whole panel taller.
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.65)
             }
             if !score.confidence.isSolid {
                 ConfidenceTag(score.confidence)

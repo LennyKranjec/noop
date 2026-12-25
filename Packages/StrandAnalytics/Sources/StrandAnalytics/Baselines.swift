@@ -592,6 +592,19 @@ public enum Baselines {
                              nightsSinceUpdate: 0, status: .calibrating)
     }
 
+    /// Fill the nights a baseline history is missing from another record of the SAME metric.
+    ///
+    /// A value already in `history` always wins; only an absent or empty night is filled. A night `nights`
+    /// has no value for is skipped, never added as a missing one: a missing night ages the baseline.
+    public static func backfill(_ history: inout [String: Double?],
+                                with nights: [(day: String, value: Double?)]) {
+        for night in nights {
+            guard let value = night.value else { continue }
+            if let existing = history[night.day], existing != nil { continue }
+            history[night.day] = value
+        }
+    }
+
     /// Read the persisted manual-recalibration epoch (epoch SECONDS) for the HRV baseline.
     /// 0 = no recalibration. The Settings "Recalibrate HRV baseline" button writes now-seconds here.
     public static func hrvBaselineEpoch(_ defaults: UserDefaults = .standard) -> Double {

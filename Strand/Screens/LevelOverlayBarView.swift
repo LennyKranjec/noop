@@ -169,24 +169,18 @@ struct LevelTrendCluster: View {
 /// What would move the level most — the strip's right cluster, reused in the level sheet's header at the
 /// accessibility sizes.
 ///
-/// MEDITATION IS NEVER A CONTRIBUTOR (coordinator decision 10): it only ever deducts, so a lever never names
-/// it; a focus lever whose driver is meditation names its part instead.
+/// READ FROM THE VALUES AS THEY STAND (`LevelTrendSnapshot.shownLevers`), not from the morning's level.
 struct LevelLeverCluster: View {
     let trend: LevelTrendSnapshot?
     var alignment: HorizontalAlignment = .trailing
 
     var body: some View {
-        let levers = Array((trend?.now?.levers() ?? []).prefix(levelLeverCount))
+        let levers = Array((trend?.shownLevers ?? []).prefix(levelLeverCount))
         let top = levers.first?.headroom ?? 0
         return VStack(alignment: alignment, spacing: 1) {
             ForEach(Array(levers.enumerated()), id: \.offset) { _, lever in
                 let share = top > 0 ? lever.headroom / top : 0
-                let driver = trend?.drivers[lever.part]
-                LeverRowView(
-                    part: lever.part,
-                    driver: driver == .meditation ? nil : driver,
-                    share: share
-                )
+                LeverRowView(part: lever.part, driver: lever.driver, share: share)
             }
         }
     }
@@ -383,6 +377,10 @@ struct LevelTrendSnapshot: Equatable {
     /// held until the level day's own entry lands (`LevelDayFreeze.standIn`), so the figure does not move
     /// while it waits. Nothing should present it as today's.
     let pendingToday: Bool
+    /// What would move the level most, metric by metric, from the values as they stand now: read again
+    /// whenever a night or a session lands. The level itself stays put for the day. Empty until the first
+    /// reading of the day.
+    let levers: [MetricLever]
 
     init(
         now: LevelBreakdown?,
@@ -393,8 +391,10 @@ struct LevelTrendSnapshot: Equatable {
         monthMean: Double? = nil,
         yesterdayLevel: Double? = nil,
         drivers: [LevelPart: LevelDriver] = [:],
-        pendingToday: Bool = false
+        pendingToday: Bool = false,
+        levers: [MetricLever] = []
     ) {
+        self.levers = levers
         self.pendingToday = pendingToday
         self.yesterdayLevel = yesterdayLevel
         self.now = now
@@ -404,6 +404,19 @@ struct LevelTrendSnapshot: Equatable {
         self.threeDayMean = threeDayMean
         self.monthMean = monthMean
         self.drivers = drivers
+    }
+
+    /// The levers to show: the current ones, or the shown day's own until those are read.
+    ///
+    /// MEDITATION IS NEVER A CONTRIBUTOR (coordinator decision 10): it only ever deducts, so a stored focus
+    /// lever whose driver is meditation names its part instead.
+    var shownLevers: [MetricLever] {
+        if !levers.isEmpty { return levers }
+        return (now?.levers() ?? []).map { component in
+            let driver = drivers[component.part]
+            return MetricLever(part: component.part, driver: driver == .meditation ? nil : driver,
+                               headroom: component.headroom)
+        }
     }
 
     /// Points above or below the three-day mean, or nil when too few of those days could be scored.

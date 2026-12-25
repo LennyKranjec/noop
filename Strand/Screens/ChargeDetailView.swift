@@ -18,7 +18,7 @@ import WhoopStore
 //      Each chart scrubs with a finger (a rule plus a callout with the day and the value); the personal
 //      baseline is dashed. A night with no reading is a gap in the line, not a slope across it.
 //
-// COST: one read of `repo.days` per refresh. The folds and the mapping run off the main actor
+// COST: one read of `Repository.chargeHistoryDays()` per refresh. The folds and the mapping run off the main actor
 // (`runUnescalated`) and land in one assignment.
 
 // MARK: - The hero's figure (the route's payload)
@@ -510,7 +510,7 @@ struct ChargeDetailView: View {
     /// One read of the store's days; the folds and the mapping off the main actor; one assignment.
     @MainActor
     private func load() async {
-        let box = ChargeDaysBox(days: repo.days)
+        let box = ChargeDaysBox(days: await repo.chargeHistoryDays())
         let dayKey = figure.dayKey
         let rest = figure.restPercent
         let built = await runUnescalated(priority: .userInitiated) {

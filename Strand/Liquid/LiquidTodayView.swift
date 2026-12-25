@@ -1241,7 +1241,6 @@ struct LiquidTodayView: View {
             cloudRaw.map { String(format: "%.1f", $0) } ?? UnitFormatter.effortDisplay(value, scale: scale)
         }
         let target = effortTarget100
-        let chargeSource = Self.heroSourceLabel(providers: heroProviderByMetric["recovery"].map { [$0] } ?? [])
         return [
             HeroScore(id: 0, label: "Rest", value: heroRest, unit: "%", tint: TelosColor.rest,
                       glyph: "moon.stars.fill",
@@ -1250,7 +1249,7 @@ struct LiquidTodayView: View {
                       accessibilityText: Self.ringAccessibility(String(localized: "Rest"),
                                                                 heroRest.map { heroPercent($0) }, restConf)),
             HeroScore(id: 1, label: "Charge", value: heroCharge, unit: "%", tint: TelosColor.charge,
-                      glyph: "bolt.fill", secondary: chargeSource,
+                      glyph: "bolt.fill",
                       confidence: chargeConf, isCarried: heroIsCarried,
                       accessibilityText: Self.ringAccessibility(String(localized: "Charge"),
                                                                 heroCharge.map { heroPercent($0) }, chargeConf)),

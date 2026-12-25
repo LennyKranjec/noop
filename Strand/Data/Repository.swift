@@ -1979,6 +1979,19 @@ final class Repository: ObservableObject {
         return keys.map { k in (k, byDay[k]?.recovery, byDay[k]?.strain, rest[k]) }
     }
 
+    /// The days Charge is judged against: the merged days, with the gaps filled from the nights WHOOP's cloud
+    /// delivered while it was connected. The engine's Charge baseline reads the same nights.
+    func chargeHistoryDays() async -> [DailyMetric] {
+        let own = days
+        guard let store = await ensureStore() else { return own }
+        let cloud = (try? await store.dailyMetrics(deviceId: WhoopCloudSync.sourceId, from: "0000-01-01",
+                                                   to: "9999-12-31")) ?? []
+        guard !cloud.isEmpty else { return own }
+        var byDay = Dictionary(own.map { ($0.day, $0) }, uniquingKeysWith: { _, last in last })
+        for row in cloud { byDay[row.day] = byDay[row.day].map { Self.coalesceDay($0, row) } ?? row }
+        return byDay.values.sorted { $0.day < $1.day }
+    }
+
     /// WHOOP's own recent days from the cloud source, for the coach's secondary reference.
     func whoopRecentDays(days n: Int = 7) async -> [(day: String, recovery: Double?, strain: Double?, sleep: Double?)] {
         guard let store = await ensureStore() else { return [] }

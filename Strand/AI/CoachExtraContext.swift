@@ -234,6 +234,14 @@ enum CoachExtraContext {
         if !missing.isEmpty {
             body.append("  The level is computed WITHOUT: " + missing.map(\.label).joined(separator: ", "))
         }
+        // The list at the top of the screen, so an answer never names a different one.
+        let levers = LevelBarModel.shared.levers.prefix(3).map {
+            String(format: "%@ (+%.1f)", ($0.driver?.rawValue ?? $0.part.rawValue), $0.headroom)
+        }
+        if !levers.isEmpty {
+            body.append("  Biggest levers right now, metric by metric (points missing to 100): "
+                        + levers.joined(separator: ", "))
+        }
         var vo2 = await vo2Read
         if vo2.isEmpty { vo2 = await repo.series(key: "vo2max_est", source: noopSource, days: 120) }
         vo2.sort { $0.day < $1.day }
