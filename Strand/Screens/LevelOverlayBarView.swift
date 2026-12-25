@@ -381,6 +381,8 @@ struct LevelTrendSnapshot: Equatable {
     /// whenever a night or a session lands. The level itself stays put for the day. Empty until the first
     /// reading of the day.
     let levers: [MetricLever]
+    /// While `pendingToday`: what the night still lacks, or when the level is set, in words.
+    let pendingReason: String?
 
     init(
         now: LevelBreakdown?,
@@ -392,9 +394,11 @@ struct LevelTrendSnapshot: Equatable {
         yesterdayLevel: Double? = nil,
         drivers: [LevelPart: LevelDriver] = [:],
         pendingToday: Bool = false,
-        levers: [MetricLever] = []
+        levers: [MetricLever] = [],
+        pendingReason: String? = nil
     ) {
         self.levers = levers
+        self.pendingReason = pendingReason
         self.pendingToday = pendingToday
         self.yesterdayLevel = yesterdayLevel
         self.now = now

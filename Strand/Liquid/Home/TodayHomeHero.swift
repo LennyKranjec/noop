@@ -51,6 +51,7 @@ struct HomeLevelOrbRow: View {
         let block = HomeLevelBlock(breakdown: breakdown,
                                    yesterday: trend?.yesterdayLevel,
                                    pending: pending,
+                                   pendingReason: trend?.pendingReason,
                                    onOpen: onOpenLevel)
         Group {
             if typeSize.isAccessibilitySize {
@@ -184,6 +185,8 @@ private struct HomeLevelBlock: View {
     let breakdown: LevelBreakdown?
     let yesterday: Double?
     let pending: Bool
+    /// What the night still lacks, or when the level is set.
+    var pendingReason: String?
     let onOpen: () -> Void
 
     var body: some View {
@@ -238,6 +241,12 @@ private struct HomeLevelBlock: View {
                         .font(TelosType.caption)
                         .foregroundStyle(TelosColor.textTertiary)
                         .fixedSize(horizontal: false, vertical: true)
+                    if let pendingReason {
+                        Text(verbatim: pendingReason)
+                            .font(TelosType.caption)
+                            .foregroundStyle(TelosColor.textSecondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                 }
             }
             .frame(maxWidth: 124, alignment: .leading)
@@ -268,6 +277,7 @@ private struct HomeLevelBlock: View {
         var parts = [String(localized: "Level \(TelosFormat.integer(level))")]
         if let delta { parts.append(String(localized: "\(HomeHeroMapping.deltaText(delta)) since yesterday")) }
         if pending { parts.append(String(localized: "Waiting for today's night")) }
+        if pending, let pendingReason { parts.append(pendingReason) }
         return parts.joined(separator: ", ")
     }
 }

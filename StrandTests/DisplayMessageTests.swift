@@ -108,6 +108,26 @@ final class DisplayMessageTests: XCTestCase {
         XCTAssertEqual(Array(telos(snapshot(target: nil))[3...5]), [0xA4, 0x01, 0xFF])
     }
 
+    // MARK: - The effort's decimal
+
+    func testEffortKeepsItsDecimal() {
+        var snap = snapshot(effort: 38)
+        snap.effortTodayExact = 38.2
+        XCTAssertEqual(Array(telos(snap)[3...4]), [0x7E, 0x01])          // 382
+        snap.effortTodayExact = 140.4
+        XCTAssertEqual(Array(telos(snap)[3...4]), [0xE8, 0x03])          // 1000
+        snap.effortTodayExact = -1
+        XCTAssertEqual(Array(telos(snap)[3...4]), [0, 0])
+        snap.effortTodayExact = .nan
+        XCTAssertEqual(Array(telos(snap)[3...4]), [0x7C, 0x01], "falls back to the whole number")
+    }
+
+    func testTheDecimalExpiresWithItsDay() {
+        var snap = snapshot(effort: 38, effortDay: "2026-03-08")
+        snap.effortTodayExact = 38.2
+        XCTAssertEqual(Array(telos(snap)[3...4]), missing16)
+    }
+
     // MARK: - Limits
 
     func testTooLargeValuesAreClamped() {

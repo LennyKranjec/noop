@@ -558,6 +558,23 @@ final class LevelLedger: @unchecked Sendable {
         return out
     }
 
+    /// What today's level is still waiting for, in words: the time it will be set when the night is in and
+    /// only has to be over (`settledAt`), else the readings that are missing. Nil when nothing is.
+    static func pendingReason(_ missing: [String], settledAt: Date?) -> String? {
+        if missing == ["wakeSettling"], let settledAt {
+            return String(localized: "Set at \(settledAt.formatted(date: .omitted, time: .shortened))")
+        }
+        var names: [String] = []
+        if missing.contains("hrv") { names.append(String(localized: "HRV")) }
+        if missing.contains("restingHr") { names.append(String(localized: "Resting HR")) }
+        if !Set(missing).isDisjoint(with: ["totalSleep", "deep", "rem", "sleepTiming"]) {
+            names.append(String(localized: "Sleep"))
+        }
+        if missing.contains("respRate") { names.append(String(localized: "Respiratory rate")) }
+        guard !names.isEmpty else { return nil }
+        return String(localized: "Missing: \(names.joined(separator: ", "))")
+    }
+
     /// The longest a load books its next look ahead. A reload every three hours at most is cheap, and it
     /// bounds the damage of a clock change or a wake time that moves under a late sync.
     static let maxSettleCheckDelay: TimeInterval = 3 * 60 * 60

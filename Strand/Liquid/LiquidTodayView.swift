@@ -583,7 +583,7 @@ struct LiquidTodayView: View {
             await WidgetSnapshot.publishTodayFigures(
                 day: selectedDayKey,
                 steps: stepCount.map { Int($0.rounded()) },
-                effort: heroEffort.map { Int($0.rounded()) },
+                effort: heroEffort,
                 effortDisplay: heroEffortText,
                 target: optimalStrainCeiling.map { Int(StrainCalibration.effort100(strain21: $0).rounded()) })
         }

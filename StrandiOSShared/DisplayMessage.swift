@@ -50,13 +50,16 @@ public enum DisplayMessage {
             level = l.value
         }
         let effortIsCurrent = snapshot?.stripEffortIsCurrent(now: now, calendar: calendar) ?? false
-        let effort = effortIsCurrent ? snapshot?.effortToday : nil
+        // In tenths, as the display shows it. A snapshot from an older build has only the whole number.
+        let effort = effortIsCurrent
+            ? snapshot?.effortTodayExact.flatMap(tenths) ?? snapshot?.effortToday.map { clamp($0, to: maxEffort) * 10 }
+            : nil
         let target = effortIsCurrent ? snapshot?.effortTarget : nil
         let steps = snapshot?.stripSteps(now: now, calendar: calendar)
 
         var data = Data([telosKind])
         append(level.map { UInt16(clamp($0, to: maxLevel)) } ?? missingU16, to: &data)
-        append(effort.map { UInt16(clamp($0, to: maxEffort) * 10) } ?? missingU16, to: &data)
+        append(effort.map { UInt16($0) } ?? missingU16, to: &data)
         append(target.map { UInt8(clamp($0, to: maxEffort)) } ?? missingU8, to: &data)
         append(missingI16, to: &data)
         append(steps.map { UInt32(clamp($0, to: maxSteps)) } ?? missingU32, to: &data)
@@ -65,6 +68,12 @@ public enum DisplayMessage {
     }
 
     private static func clamp(_ value: Int, to upper: Int) -> Int { min(max(value, 0), upper) }
+
+    /// A 0–100 effort in tenths, inside the display's limits, or nil when it is not a number.
+    private static func tenths(_ effort: Double) -> Int? {
+        guard effort.isFinite else { return nil }
+        return Int((min(max(effort, 0), Double(maxEffort)) * 10).rounded())
+    }
 
     private static func append<T: FixedWidthInteger>(_ value: T, to data: inout Data) {
         withUnsafeBytes(of: value.littleEndian) { data.append(contentsOf: $0) }

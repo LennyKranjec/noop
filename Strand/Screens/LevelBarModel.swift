@@ -162,6 +162,9 @@ final class LevelBarModel: ObservableObject {
     /// and the day they matter for is always the one before a day that has just begun.
     private var cachedSeries: (key: String, width: Int, series: LevelSeries)?
 
+    /// What today's level is still waiting for, in words (see `LevelLedger.pendingReason`).
+    private var pendingReason: String?
+
     /// What would move the level most, from the values as they stand (see `refreshLevers`).
     private(set) var levers: [MetricLever] = []
     /// The readings `levers` were worked out from.
@@ -280,6 +283,7 @@ final class LevelBarModel: ObservableObject {
             // The store is being written: look again shortly, once it has settled.
             scheduleRetry(repo: repo)
         }
+        notePendingReason(repo: repo, calendar: calendar)
         publish(calendar: calendar)
         if LevelLedger.maySettle(rescoreDone: rescoreDone, dataInFlight: dataInFlight()) {
             await refreshLevers(repo: repo, calendar: calendar, generation: gen)
@@ -289,6 +293,20 @@ final class LevelBarModel: ObservableObject {
         if let span = historySpan { rebuildHistory(spanDays: span, calendar: calendar) }
         if rescoreDone { bookSettleCheck(repo: repo, calendar: calendar) }
         return true
+    }
+
+    /// Name what keeps today unwritten, from the series the last read kept. Nothing is read here.
+    private func notePendingReason(repo: Repository, calendar: Calendar) {
+        let now = Date()
+        let today = LevelWiring.key(from: now, calendar: calendar)
+        guard !ledger.isSettled(today), let series = cachedSeries?.series,
+              LevelWiring.key(from: LevelDayFreeze.levelDay(now: now, calendar: calendar), calendar: calendar) == today
+        else { pendingReason = nil; return }
+        let missing = LevelLedger.nightMissing(day: today, byDay: LevelWiring.byDay(repo.days), series: series,
+                                               calendar: calendar, now: now)
+        let settledAt = LevelLedger.wakeTime(day: today, series: series, calendar: calendar)?
+            .addingTimeInterval(LevelLedger.wakeSettle)
+        pendingReason = LevelLedger.pendingReason(missing, settledAt: settledAt)
     }
 
     /// Book one reload for `seconds` from now. Only one is ever booked at a time: a booking EARLIER than the
@@ -528,7 +546,8 @@ final class LevelBarModel: ObservableObject {
             // today — before the morning flow the level day is yesterday, and its entry, written or not,
             // is not this morning's number.
             pendingToday: LevelDayFreeze.isPendingToday(ledger: ledger, now: now, calendar: calendar),
-            levers: levers
+            levers: levers,
+            pendingReason: pendingReason
         )
         if nextTrend != trend { trend = nextTrend }
         publishBests(through: base, calendar: calendar)

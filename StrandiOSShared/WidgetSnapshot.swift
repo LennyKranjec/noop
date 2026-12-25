@@ -48,6 +48,8 @@ public struct WidgetSnapshot: Codable, Equatable {
     /// Today's effort so far on the 0–100 axis, and its display string on the wearer's scale.
     public var effortToday: Int?
     public var effortTodayDisplay: String?
+    /// The same effort unrounded, for the desk display, which shows a decimal. No widget draws it.
+    public var effortTodayExact: Double?
     /// The top of today's recommended effort band, on the 0–100 axis.
     public var effortTarget: Int?
     /// Stress over the last ten minutes (0–3) and when it was read.
@@ -497,6 +499,7 @@ public struct WidgetSnapshot: Codable, Equatable {
            stored.effortToday != nil, todayOwns || next.effortToday == nil {
             next.effortToday = stored.effortToday
             next.effortTodayDisplay = stored.effortTodayDisplay
+            next.effortTodayExact = stored.effortTodayExact
             next.effortTarget = stored.effortTarget ?? next.effortTarget
             next.effortDay = stored.effortDay
         }

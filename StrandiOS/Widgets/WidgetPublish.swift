@@ -287,6 +287,7 @@ extension WidgetSnapshot {
         // Resolved by the caller and handed in, so the headline snapshot and this strip publish the ONE
         // figure rather than two reads of it a few awaits apart.
         snap.effortToday = effortNow.effort100.map { Int($0.rounded()) }
+        snap.effortTodayExact = effortNow.effort100
         // The display string as Today's hero (`heroEffortText`) builds it, so the two read identically.
         snap.effortTodayDisplay = effortNow.display(scale: effortScale)
         snap.effortDay = todayKey
@@ -316,12 +317,13 @@ extension WidgetSnapshot {
     /// the strip is reloaded, and only while the app is in front (a background reload spends the day's
     /// WidgetKit budget; the strip's own fifteen-minute timeline picks the figures up instead).
     @MainActor
-    static func publishTodayFigures(day: String, steps: Int?, effort: Int?, effortDisplay: String?,
+    static func publishTodayFigures(day: String, steps: Int?, effort: Double?, effortDisplay: String?,
                                     target: Int?) async {
         writeStripFigures { snap in
             snap.stepsToday = steps
             snap.stepsDay = day
-            snap.effortToday = effort
+            snap.effortToday = effort.map { Int($0.rounded()) }
+            snap.effortTodayExact = effort
             snap.effortTodayDisplay = effort == nil ? nil : effortDisplay
             snap.effortTarget = target
             snap.effortDay = day
