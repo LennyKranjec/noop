@@ -2632,7 +2632,8 @@ private struct SleepFreshnessNote: View {
         case .notDetected:
             DataPendingNote(title: "Last night's sleep wasn't detected",
                             message: "Sync finished, but NOOP couldn't confidently identify a sleep window. Keep the strap connected and try Sync again; the older night below is still your latest detected sleep.",
-                            symbol: "moon.zzz")
+                            symbol: "moon.zzz",
+                            detail: NightEvidence.load(day: Repository.localDayKey(now))?.text)
         case nil:
             EmptyView()
         }

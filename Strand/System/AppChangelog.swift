@@ -7,7 +7,7 @@ enum AppChangelog {
 
     /// Bump this when you add a release below. The "What's New" sheet shows automatically when the
     /// stored last-seen version is behind this. (Decoupled from the bundle version on purpose.)
-    static let currentVersion = "12.1.9"
+    static let currentVersion = "12.1.10"
 
     struct Release: Identifiable {
         let version: String
@@ -19,6 +19,17 @@ enum AppChangelog {
 
     /// Newest first.
     static let releases: [Release] = [
+        Release(
+            version: "12.1.10",
+            title: "The night, found again",
+            date: "December 2026",
+            items: [
+                "**Sleep is also found from the heart rate:** when the strap delivers no motion for the night, or too little, Telos reads the night from your pulse, so HRV, resting heart rate, Charge and the Level can be worked out again.",
+                "**The last days are evaluated once more** after the update.",
+                "**The morning briefing no longer gets lost:** it comes back until you have gone through it, dream journal and life in weeks included.",
+                "**When no night is found, Telos says what it had to go on:** how much heart rate, heartbeats and motion is stored.",
+            ]
+        ),
         Release(
             version: "12.1.9",
             title: "Your room, over time",

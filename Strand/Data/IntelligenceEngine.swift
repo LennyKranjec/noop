@@ -1624,6 +1624,10 @@ final class IntelligenceEngine: ObservableObject {
                     // sparse-history installs where reads dominate most.
                     dayPrepSeconds += Date().timeIntervalSince(tPrep0)
                     skippedSleepDays.append((day: day, hrSamples: hr.count))
+                    if dayStart == nowLocalMidnight,
+                       let window = Self.nightCoverageWindow(dayStart: dayStart, now: now) {
+                        NightEvidence.measure(day: day, hr: hr, rr: [], gravity: [], window: window).save()
+                    }
                     continue
                 }
                 let strictWhoop5RR = (try? await store.isWhoop5RRSource(deviceId: owner,
@@ -1881,6 +1885,7 @@ final class IntelligenceEngine: ObservableObject {
                                                      // #804 Fix A: the owner's own device-provided hypnogram
                                                      // (empty for WHOOP / non-ring days → default path).
                                                      providedSleep: providedSleep,
+                                                     findNightInHeartRate: true,
                                                      // Night coverage -> Rest/Charge confidence only.
                                                      nightCoveredSeconds: coveredSeconds,
                                                      nightWindowSeconds: nightWindowSeconds,
@@ -1893,6 +1898,10 @@ final class IntelligenceEngine: ObservableObject {
                                                      deepHrvWindow: deepHrvWindow,
                                                      effortMethod: effortMethodGlobal)
                 dayScoreSeconds += Date().timeIntervalSince(tScore0)
+                // Last night only: what the store holds for it, so a screen without a night can say why.
+                if dayStart == nowLocalMidnight, let window = coverageWindow {
+                    NightEvidence.measure(day: day, hr: hr, rr: rr, gravity: grav, window: window).save()
+                }
                 // #195: whole-night HRV cleaning-pipeline summary for the always-on strap log, so a "reads ~2x
                 // too high" report is triageable without the HRV test mode: RMSSD vs SDNN (rmssd >> sdnn =
                 // beat-to-beat jitter surviving the ectopic filter, not real HRV), meanNN as an HR sanity-check,
@@ -3556,7 +3565,8 @@ final class IntelligenceEngine: ObservableObject {
     /// UserDefaults key for the #836 idle-tick gate: the complete raw-analysis fingerprint the last completed
     /// `analyzeRecent` scored against. A non-forced tick whose current fingerprint equals this skips the
     /// 21-day rescore; cleared implicitly by any scoring-stream insert (the fingerprint moves), so it self-heals.
-    private static let analyzeWatermarkKey = "noop.analyzeWatermark"
+    /// `.2`: the night is also looked for in the heart rate, so the recent days are scored once more.
+    private static let analyzeWatermarkKey = "noop.analyzeWatermark.2"
 
     /// CAPTURE-B (#814/#799): build the universal `dayOwner …` self-diagnostic line VERBATIM (the Test
     /// Centre export parser depends on this exact shape). `readId` is the owner this day was read+scored

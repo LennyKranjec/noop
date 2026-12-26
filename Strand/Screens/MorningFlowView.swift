@@ -657,6 +657,12 @@ struct MorningFlowView: View {
         .task {
             // The day begins now: today's level from here on, and the work that scores it starts at once.
             LevelDayFreeze.beginDay(now: presentedAt)
+            // Put up a second time today (see `LevelDayFreeze.morningFlowOwed`): what was written is still there.
+            if dream.isEmpty, answers.isEmpty,
+               let saved = DreamJournalStore.shared.entry(day: Repository.localDayKey(presentedAt)) {
+                dream = saved.text
+                answers = saved.answers
+            }
             // A SYNC IS ASKED FOR, NOT MERELY WAITED ON. The last page will not hand the day over until
             // an offload has COMPLETED since this moment (`MorningGate`), and the periodic floor is
             // fifteen minutes wide — so the flow requests one itself, through the same rate-limited

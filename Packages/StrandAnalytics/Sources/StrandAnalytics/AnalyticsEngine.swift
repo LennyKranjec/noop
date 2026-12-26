@@ -482,6 +482,9 @@ public enum AnalyticsEngine {
                                   // RHR/HRV light up. Default `[]` (every WHOOP / pure-function caller) keeps
                                   // the byte-identical motion-only path.
                                   providedSleep: [SleepSession] = [],
+                                  // Look for the night in the heart rate when everything above left the day
+                                  // without one (`SleepStager.hrNightSession`). false = byte-identical.
+                                  findNightInHeartRate: Bool = false,
                                   // Sleep PROVENANCE for the per-day sleep trace (CAPTURE-C / #799). The
                                   // measured BLE path is `.measured` (the default); the caller passes
                                   // `.imported(...)` when a previously-imported sleep row WON the daily merge,
@@ -557,7 +560,7 @@ public enum AnalyticsEngine {
         // from THIS day's hr/rr over its window (the stored ring row carries neither), using the SAME helpers
         // detectSleep populates a session with, then keep only the detected sessions that DON'T overlap a
         // provided one (provided is authoritative where they collide; a separate nap survives).
-        let allSessions: [SleepSession]
+        var allSessions: [SleepSession]
         if providedSleep.isEmpty {
             allSessions = refinedSessions
         } else {
@@ -587,6 +590,17 @@ public enum AnalyticsEngine {
                 !enrichedProvided.contains { $0.start < d.end && d.start < $0.end }
             }
             allSessions = keptDetected + enrichedProvided
+        }
+        // NO NIGHT, BUT A HEART RATE THAT SHOWS ONE. The motion path is blind where the strap delivered no
+        // motion, and may leave only a scrap of the night. The session found here replaces the scraps it covers.
+        if findNightInHeartRate,
+           !SleepStager.holdsNight(allSessions.filter { tsInDay($0.end) }, tzOffsetSeconds: tzOffsetSeconds),
+           let night = SleepStager.hrNightSession(dayStart: dayStartUtc - tzOffsetSeconds, hr: hr, rr: rr,
+                                                  resp: resp, gravity: gravity,
+                                                  tzOffsetSeconds: tzOffsetSeconds, wristOff: wristOff,
+                                                  sleepHRBaseline: sleepHRBaseline, traceSink: traceSink) {
+            allSessions = allSessions.filter { $0.end <= night.start || $0.start >= night.end } + [night]
+            allSessions.sort { $0.start < $1.start }
         }
         // Sessions attributed to `day` = those whose end falls on `day` (LOCAL day, #277). `day` is
         // the caller's local-day key; attribute by the same offset so the bucket and the key agree.

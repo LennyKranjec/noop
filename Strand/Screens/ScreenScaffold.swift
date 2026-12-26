@@ -232,6 +232,8 @@ struct DataPendingNote: View {
     let title: LocalizedStringKey
     let message: LocalizedStringKey
     var symbol: String = "sparkles"
+    /// A second paragraph, already localized.
+    var detail: String?
 
     var body: some View {
         // §5.13: sized to its content; the symbol in the empty-state voice (tertiary), not the accent.
@@ -250,6 +252,12 @@ struct DataPendingNote: View {
                         .font(TelosType.subhead)
                         .foregroundStyle(TelosColor.textSecondary)
                         .fixedSize(horizontal: false, vertical: true)
+                    if let detail {
+                        Text(verbatim: detail)
+                            .font(TelosType.subhead)
+                            .foregroundStyle(TelosColor.textSecondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                 }
             }
         }

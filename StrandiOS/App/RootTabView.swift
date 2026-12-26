@@ -281,9 +281,14 @@ struct RootTabView: View {
 
     /// Open the morning flow when this is the day's first open. Not over another sheet that is already
     /// up — it will be due again the next time the app comes to the front.
-    private func presentMorningIfDue() {
+    ///
+    /// - Parameter phase: the scene phase that is just arriving, where the caller has it.
+    private func presentMorningIfDue(phase: ScenePhase? = nil) {
         let now = Date()
-        guard !showMorning, LevelDayFreeze.morningDue(now: now), !backgroundCovered else { return }
+        // ONLY IN FRONT OF THE WEARER. iOS can build this view while the app is woken in the background for
+        // Bluetooth; a flow put up there was over before anyone had seen it.
+        guard (phase ?? scenePhase) == .active, !showMorning, LevelDayFreeze.morningFlowOwed(now: now),
+              !backgroundCovered, !momentShowing else { return }
         morningPresentedAt = now
         showMorning = true
     }
@@ -625,6 +630,7 @@ struct RootTabView: View {
         // the first thing the day says, and it is where today's level is scored and frozen.
         .fullScreenCover(isPresented: $showMorning) {
             MorningFlowView(levelBar: levelBar, presentedAt: morningPresentedAt) {
+                LevelDayFreeze.finishMorningFlow(presentedAt: morningPresentedAt)
                 showMorning = false
                 // The day has turned: the strip redraws on today's level (or marks it pending) now, not at
                 // the next data refresh. The model owns the load, so the cover going away cannot stop it.
@@ -707,6 +713,8 @@ struct RootTabView: View {
         }
         .onReceive(momentPresenter.$current.map { $0 != nil }.removeDuplicates()) { showing in
             if momentShowing != showing { momentShowing = showing }
+            // A moment was in the way of the morning flow: put it up now.
+            if !showing { Task { @MainActor in presentMorningIfDue() } }
         }
         // A moment's primary action asked for a screen ("Set the next goal" → Goals).
         .onReceive(momentPresenter.$requestedRoute.removeDuplicates()) { route in
@@ -741,7 +749,7 @@ struct RootTabView: View {
         .onChange(of: scenePhase) { _, phase in
             LiveStressMonitor.shared.foreground = phase == .active
             if phase == .active {
-                presentMorningIfDue()
+                presentMorningIfDue(phase: phase)
                 // The engine is released in the background; rebuild it before the next tap needs it.
                 TelosHaptics.prepare()
             }

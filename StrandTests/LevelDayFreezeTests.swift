@@ -53,6 +53,16 @@ final class LevelDayFreezeTests: XCTestCase {
         XCTAssertFalse(LevelDayFreeze.morningDue(now: at(16, 12, 0), calendar: calendar, d))
     }
 
+    func testAFlowThatWasOnlyStartedIsStillOwed() throws {
+        let d = try defaults()
+        XCTAssertFalse(LevelDayFreeze.morningFlowOwed(now: at(16, 3, 0), calendar: calendar, d))
+        LevelDayFreeze.beginDay(now: at(16, 6, 30), calendar: calendar, d)
+        XCTAssertTrue(LevelDayFreeze.morningFlowOwed(now: at(16, 7, 0), calendar: calendar, d))
+        LevelDayFreeze.finishMorningFlow(presentedAt: at(16, 7, 0), calendar: calendar, d)
+        XCTAssertFalse(LevelDayFreeze.morningFlowOwed(now: at(16, 9, 0), calendar: calendar, d))
+        XCTAssertTrue(LevelDayFreeze.morningFlowOwed(now: at(17, 6, 0), calendar: calendar, d))
+    }
+
     func testADayCannotBeginBeforeFourAndRemembersWhenItBegan() throws {
         let d = try defaults()
         // A flow put up in the small hours does not begin the day.

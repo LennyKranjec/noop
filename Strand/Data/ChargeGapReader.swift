@@ -36,6 +36,10 @@ extension ChargeGap {
     var text: String {
         switch self {
         case .noNight:
+            // The night was evaluated and nothing was found: say so, with what there was to look at.
+            if let evidence = NightEvidence.load(day: Repository.localDayKey(Date())) {
+                return String(localized: "No Charge: no sleep was recognised last night.") + " " + evidence.text
+            }
             return String(localized: "No Charge yet: last night is not recorded yet. It comes once the strap has synced and the night is evaluated.")
         case .hrvWithheld:
             return String(localized: "No Charge: last night's heartbeats were stored twice, so its HRV is not reliable. It comes back after the next night recorded cleanly.")

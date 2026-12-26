@@ -144,6 +144,11 @@ enum LevelDayFreeze {
     /// The day the morning flow last ran for — the day whose level is current.
     private static let briefDayKey = "level.briefDay.v1"
 
+    /// The day whose morning flow was gone through to its last page. A flow that was only STARTED is still
+    /// owed: it used to count as done the moment it was put up, so one that iOS took down again (the app
+    /// woken in the background, another full-screen page, the app closed) was gone for the whole day.
+    private static let finishedDayKey = "level.briefFinishedDay.v1"
+
     /// When the morning flow began, by day — the day's deadline is measured from it (see `LevelLedger`).
     private static let beganAtKey = "level.beganAt.v1"
 
@@ -162,14 +167,27 @@ enum LevelDayFreeze {
             ? start : (calendar.date(byAdding: .day, value: -1, to: start) ?? start)
     }
 
-    /// Whether this morning's flow is still to come: past 04:00 and not yet run today.
+    /// Whether this morning's flow is still to come: past 04:00 and not yet BEGUN today.
     static func morningDue(now: Date = Date(), calendar: Calendar = .current,
                            _ d: UserDefaults = .standard) -> Bool {
         guard calendar.component(.hour, from: now) >= earliestHour else { return false }
         return d.string(forKey: briefDayKey) != LevelWiring.key(from: now, calendar: calendar)
     }
 
-    /// Mark this morning's flow as run: from here on the level shown is today's.
+    /// Whether the morning flow is to be put up: past 04:00 and not yet gone through to its end today.
+    static func morningFlowOwed(now: Date = Date(), calendar: Calendar = .current,
+                                _ d: UserDefaults = .standard) -> Bool {
+        guard calendar.component(.hour, from: now) >= earliestHour else { return false }
+        return d.string(forKey: finishedDayKey) != LevelWiring.key(from: now, calendar: calendar)
+    }
+
+    /// Mark the flow that was put up at `presentedAt` as gone through.
+    static func finishMorningFlow(presentedAt: Date, calendar: Calendar = .current,
+                                  _ d: UserDefaults = .standard) {
+        d.set(LevelWiring.key(from: presentedAt, calendar: calendar), forKey: finishedDayKey)
+    }
+
+    /// Mark this morning's flow as begun: from here on the level shown is today's.
     ///
     /// `now` IS WHEN THE FLOW WAS PRESENTED, not when this line happens to run: a flow put up at 23:59
     /// whose task starts after midnight would otherwise begin the NEXT day. And the same 04:00 rule as
