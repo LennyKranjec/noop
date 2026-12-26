@@ -44,6 +44,8 @@ enum TabRoute: Hashable {
     case charge(ChargeHeroFigure)
     /// The desk display's readings over time (Home's room part).
     case room
+    /// HRV and resting heart rate, both charts at once (Home's strip cell that shows both).
+    case heartVitals
 }
 
 // MARK: - Pushing a route onto the enclosing tab's path
@@ -139,6 +141,7 @@ extension View {
         // Reads `Repository` as an environment object, like Stress and Sleep above.
         case .charge(let figure): ChargeDetailView(figure: figure)
         case .room: RoomHistoryView()
+        case .heartVitals: HeartVitalsView()
         }
     }
 }

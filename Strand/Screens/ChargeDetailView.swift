@@ -13,7 +13,8 @@ import WhoopStore
 //   2. WHAT DROVE IT. One row per input of the Charge model: the night's value against the personal
 //      baseline it was scored against (the same point-in-time folds and epochs as `ChargeBreakdownWiring`),
 //      an arrow coloured by what is good for Charge (lower resting HR is better), and the engine's signed
-//      points where the term fed the score. A missing input is "—" with the reason, never 0.
+//      points where the term fed the score. A missing input is "—" with the reason, never 0. A tap on a row
+//      unfolds that metric's own history under it.
 //   3. HOW IT HAS RUN. Charge, HRV, resting HR and (when measured) respiratory rate over 7 / 30 / 90 days.
 //      Each chart scrubs with a finger (a rule plus a callout with the day and the value); the personal
 //      baseline is dashed. A night with no reading is a gap in the line, not a slope across it.
@@ -123,10 +124,24 @@ struct ChargeDetailModel: Sendable {
     let hrv: ChargeSeries
     let restingHr: ChargeSeries
     let resp: ChargeSeries
+    let skinTemp: ChargeSeries
+    let rest: ChargeSeries
+    let spo2: ChargeSeries
+
+    func series(_ kind: ChargeDriverLine.Kind) -> ChargeSeries {
+        switch kind {
+        case .hrv: return hrv
+        case .restingHr: return restingHr
+        case .resp: return resp
+        case .skinTemp: return skinTemp
+        case .rest: return rest
+        case .spo2: return spo2
+        }
+    }
 }
 
 /// `DailyMetric` is not declared Sendable; the array is read-only once boxed.
-private struct ChargeDaysBox: @unchecked Sendable {
+struct ChargeDaysBox: @unchecked Sendable {
     let days: [DailyMetric]
 }
 
@@ -135,7 +150,9 @@ enum ChargeDetailBuilder {
     /// The longest range offered.
     static let windowDays = 90
 
-    static func build(days input: [DailyMetric], dayKey: String, restPercent: Double?) -> ChargeDetailModel {
+    /// `restByDay` is the stored Rest history (Rest has no column of its own in the day rows).
+    static func build(days input: [DailyMetric], dayKey: String, restPercent: Double?,
+                      restByDay: [String: Double] = [:]) -> ChargeDetailModel {
         // Folds need ascending keys; a merged `repo.days` is not guaranteed sorted.
         let days = input.sorted { $0.day < $1.day }
         let row = days.last(where: { $0.day == dayKey })
@@ -149,7 +166,8 @@ enum ChargeDetailBuilder {
 
         let window = windowKeys(endingOn: dayKey, count: windowDays)
         guard !window.isEmpty else {
-            return ChargeDetailModel(lines: lines, charge: .empty, hrv: .empty, restingHr: .empty, resp: .empty)
+            return ChargeDetailModel(lines: lines, charge: .empty, hrv: .empty, restingHr: .empty, resp: .empty,
+                                     skinTemp: .empty, rest: .empty, spo2: .empty)
         }
         let byDay = Dictionary(days.map { ($0.day, $0) }, uniquingKeysWith: { _, new in new })
         let keys = days.map(\.day)
@@ -161,12 +179,24 @@ enum ChargeDetailBuilder {
         let respAsOf = Baselines.foldHistoryAsOf(days.map(\.respRateBpm), dayKeys: keys, cfg: Baselines.respCfg,
                                                  baselineEpoch: respCut, asOf: window)
 
+        // The field holds either a deviation or an absolute °C; only the newest night's kind is one scale.
+        let newestSkin = window.reversed().lazy.compactMap { byDay[$0]?.skinTempDevC }.first
+        let skinIsAbsolute = newestSkin.map { VitalBands.isAbsoluteSkinTemp($0) } ?? false
+        // The row above shows the hero's own Rest for this day; the line ends on the same figure.
+        var rest = restByDay
+        if let restPercent { rest[dayKey] = restPercent }
+
         return ChargeDetailModel(
             lines: lines,
             charge: series(window, byDay, baselines: nil) { $0.recovery },
             hrv: series(window, byDay, baselines: hrvAsOf) { $0.avgHrv },
             restingHr: series(window, byDay, baselines: rhrAsOf) { $0.restingHr.map(Double.init) },
-            resp: series(window, byDay, baselines: respAsOf) { $0.respRateBpm })
+            resp: series(window, byDay, baselines: respAsOf) { $0.respRateBpm },
+            skinTemp: series(window, byDay, baselines: nil) { row in
+                row.skinTempDevC.flatMap { VitalBands.isAbsoluteSkinTemp($0) == skinIsAbsolute ? $0 : nil }
+            },
+            rest: series(window, baselines: nil) { rest[$0] },
+            spo2: series(window, byDay, baselines: nil) { $0.spo2Pct })
     }
 
     // MARK: Driver rows
@@ -282,6 +312,11 @@ enum ChargeDetailBuilder {
     private static func series(_ window: [String], _ byDay: [String: DailyMetric],
                                baselines: [String: BaselineState]?,
                                value: (DailyMetric) -> Double?) -> ChargeSeries {
+        series(window, baselines: baselines) { key in byDay[key].flatMap(value) }
+    }
+
+    private static func series(_ window: [String], baselines: [String: BaselineState]?,
+                               value: (String) -> Double?) -> ChargeSeries {
         var points: [ChargeChartPoint] = []
         var base: [ChargeChartPoint] = []
         var segment = 0
@@ -290,7 +325,7 @@ enum ChargeDetailBuilder {
         var inBaseRun = false
         for key in window {
             guard let date = localNoon(key) else { continue }
-            if let row = byDay[key], let v = value(row), v.isFinite {
+            if let v = value(key), v.isFinite {
                 points.append(ChargeChartPoint(day: key, date: date, value: v, segment: segment))
                 inRun = true
             } else if inRun {
@@ -486,6 +521,8 @@ struct ChargeDetailView: View {
     @State private var gap: ChargeGap? = nil
     @State private var range: ChargeDetailRange = .month
     @State private var showGuide = false
+    /// The driver row whose history is unfolded.
+    @State private var openKind: ChargeDriverLine.Kind? = nil
 
     init(figure: ChargeHeroFigure) {
         self.figure = figure
@@ -515,8 +552,14 @@ struct ChargeDetailView: View {
         let box = ChargeDaysBox(days: await repo.chargeHistoryDays())
         let dayKey = figure.dayKey
         let rest = figure.restPercent
+        // The window may end on an older day, so it is read from there back.
+        let daysBack = ChargeDetailBuilder.localNoon(dayKey)
+            .map { max(0, Int(Date().timeIntervalSince($0) / 86_400)) } ?? 0
+        let restRows = await repo.exploreSeries(key: "sleep_performance", source: "my-whoop",
+                                                days: ChargeDetailBuilder.windowDays + daysBack + 2)
+        let restByDay = Dictionary(restRows.map { ($0.day, $0.value) }, uniquingKeysWith: { _, new in new })
         let built = await runUnescalated(priority: .userInitiated) {
-            ChargeDetailBuilder.build(days: box.days, dayKey: dayKey, restPercent: rest)
+            ChargeDetailBuilder.build(days: box.days, dayKey: dayKey, restPercent: rest, restByDay: restByDay)
         }
         model = built
         // Today only: the sentences speak of last night and of when the value comes.
@@ -600,7 +643,7 @@ struct ChargeDetailView: View {
                             .fill(TelosColor.line)
                             .frame(height: TelosStroke.line)
                     }
-                    ChargeDriverLineRow(line: line)
+                    driver(line, model)
                 }
                 Text("Arrows compare with your baseline; green helps Charge, red costs it. Points are what an input added to or took from Charge.")
                     .font(TelosType.caption)
@@ -610,35 +653,38 @@ struct ChargeDetailView: View {
         }
     }
 
+    /// One driver, and under it, once tapped, the same metric over time.
+    private func driver(_ line: ChargeDriverLine, _ model: ChargeDetailModel) -> some View {
+        let isOpen = openKind == line.kind
+        return VStack(alignment: .leading, spacing: TelosSpace.m) {
+            Button {
+                TelosHaptics.play(.select)
+                withAnimation(TelosMotion.fade) { openKind = isOpen ? nil : line.kind }
+            } label: {
+                ChargeDriverLineRow(line: line, isOpen: isOpen)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityHint(Text("Shows this metric over time"))
+            if isOpen {
+                let window = ChargeTrendWindow(endingOn: figure.dayKey, range: range)
+                SegmentedPillControl(ChargeDetailRange.allCases, selection: $range) { $0.label }
+                ChargeTrendCard(spec: .metric(line.kind, model, from: window.cutoff), xDomain: window.xDomain,
+                                isFramed: false)
+            }
+        }
+    }
+
     // MARK: Trends
 
     private func trendsSection(_ model: ChargeDetailModel) -> some View {
-        let end = ChargeDetailBuilder.localNoon(figure.dayKey) ?? Date()
-        let start = Calendar.current.date(byAdding: .day, value: -(range.rawValue - 1), to: end) ?? end
-        let xDomain = start.addingTimeInterval(-43_200)...end.addingTimeInterval(43_200)
-        let cutoff = start.addingTimeInterval(-3_600)
+        let window = ChargeTrendWindow(endingOn: figure.dayKey, range: range)
+        let xDomain = window.xDomain
+        let cutoff = window.cutoff
         let chargePoints = model.charge.points.filter { $0.date >= cutoff }
         let chargeMean: Double? = chargePoints.count >= 2
             ? chargePoints.map(\.value).reduce(0, +) / Double(chargePoints.count)
             : nil
-        let hrv = ChargeTrendSpec(
-            title: ChargeDriverLine.Kind.hrv.title, tint: ChargeDriverLine.Kind.hrv.tint,
-            points: model.hrv.points.filter { $0.date >= cutoff },
-            baseline: model.hrv.baseline.filter { $0.date >= cutoff },
-            flatBaseline: nil, baselineName: String(localized: "Baseline"), minSpan: 6,
-            format: { ChargeDriverLine.Kind.hrv.format($0) })
-        let rhr = ChargeTrendSpec(
-            title: ChargeDriverLine.Kind.restingHr.title, tint: ChargeDriverLine.Kind.restingHr.tint,
-            points: model.restingHr.points.filter { $0.date >= cutoff },
-            baseline: model.restingHr.baseline.filter { $0.date >= cutoff },
-            flatBaseline: nil, baselineName: String(localized: "Baseline"), minSpan: 4,
-            format: { ChargeDriverLine.Kind.restingHr.format($0) })
-        let resp = ChargeTrendSpec(
-            title: ChargeDriverLine.Kind.resp.title, tint: ChargeDriverLine.Kind.resp.tint,
-            points: model.resp.points.filter { $0.date >= cutoff },
-            baseline: model.resp.baseline.filter { $0.date >= cutoff },
-            flatBaseline: nil, baselineName: String(localized: "Baseline"), minSpan: 1,
-            format: { ChargeDriverLine.Kind.resp.format($0) })
         let charge = ChargeTrendSpec(
             title: String(localized: "Charge"), tint: TelosColor.charge,
             points: chargePoints, baseline: [],
@@ -651,11 +697,11 @@ struct ChargeDetailView: View {
                 .foregroundStyle(TelosColor.textSecondary)
             SegmentedPillControl(ChargeDetailRange.allCases, selection: $range) { $0.label }
             ChargeTrendCard(spec: charge, xDomain: xDomain)
-            ChargeTrendCard(spec: hrv, xDomain: xDomain)
-            ChargeTrendCard(spec: rhr, xDomain: xDomain)
+            ChargeTrendCard(spec: .metric(.hrv, model, from: cutoff), xDomain: xDomain)
+            ChargeTrendCard(spec: .metric(.restingHr, model, from: cutoff), xDomain: xDomain)
             // Respiratory rate only when the 90-day window holds any reading.
             if !model.resp.points.isEmpty {
-                ChargeTrendCard(spec: resp, xDomain: xDomain)
+                ChargeTrendCard(spec: .metric(.resp, model, from: cutoff), xDomain: xDomain)
             }
             Text("Touch and drag along a chart to read a day.")
                 .font(TelosType.caption)
@@ -692,6 +738,7 @@ struct ChargeDetailView: View {
 
 private struct ChargeDriverLineRow: View {
     let line: ChargeDriverLine
+    let isOpen: Bool
 
     var body: some View {
         HStack(alignment: .top, spacing: TelosSpace.m) {
@@ -717,6 +764,10 @@ private struct ChargeDriverLineRow: View {
                     Text(verbatim: line.value.map { line.kind.format($0) } ?? TelosType.absent)
                         .font(TelosType.numeralXS)
                         .foregroundStyle(line.value == nil ? TelosColor.textTertiary : TelosColor.textPrimary)
+                    Image(systemName: isOpen ? "chevron.up" : "chevron.down")
+                        .font(TelosType.glyphDelta)
+                        .foregroundStyle(TelosColor.textTertiary)
+                        .accessibilityHidden(true)
                 }
                 HStack(alignment: .firstTextBaseline, spacing: TelosSpace.s) {
                     Text(verbatim: line.detail)
@@ -758,7 +809,21 @@ private struct ChargeDriverLineRow: View {
 
 // MARK: - A trend chart
 
-private struct ChargeTrendSpec {
+/// The days a range chip shows, ending on one day.
+struct ChargeTrendWindow {
+    let xDomain: ClosedRange<Date>
+    /// The first moment drawn.
+    let cutoff: Date
+
+    init(endingOn dayKey: String, range: ChargeDetailRange) {
+        let end = ChargeDetailBuilder.localNoon(dayKey) ?? Date()
+        let start = Calendar.current.date(byAdding: .day, value: -(range.rawValue - 1), to: end) ?? end
+        xDomain = start.addingTimeInterval(-43_200)...end.addingTimeInterval(43_200)
+        cutoff = start.addingTimeInterval(-3_600)
+    }
+}
+
+struct ChargeTrendSpec {
     let title: String
     let tint: Color
     /// Ascending by date.
@@ -770,40 +835,99 @@ private struct ChargeTrendSpec {
     let baselineName: String
     /// The smallest y span drawn, so a flat week does not magnify noise.
     let minSpan: Double
+    /// A deviation may lie below zero; every other metric's axis stops there.
+    var allowsNegative = false
     let format: (Double) -> String
+
+    /// One driver's history from `cutoff` on, with the reference its row names.
+    static func metric(_ kind: ChargeDriverLine.Kind, _ model: ChargeDetailModel, from cutoff: Date) -> ChargeTrendSpec {
+        let series = model.series(kind)
+        let points = series.points.filter { $0.date >= cutoff }
+        let line = model.lines.first { $0.kind == kind }
+        var flat: Double?
+        var name = String(localized: "Baseline")
+        let minSpan: Double
+        switch kind {
+        case .hrv: minSpan = 6
+        case .restingHr: minSpan = 4
+        case .resp: minSpan = 1
+        case .skinTemp:
+            minSpan = 1
+            if let last = points.last {
+                // A deviation is measured from the personal normal, which is zero by definition.
+                flat = VitalBands.isAbsoluteSkinTemp(last.value) ? line?.baseline : 0
+            }
+        case .rest:
+            minSpan = 20
+            flat = line?.baseline
+            name = String(localized: "A good night")
+        case .spo2:
+            minSpan = 3
+            flat = line?.baseline
+            name = String(localized: "Average")
+        }
+        return ChargeTrendSpec(
+            title: kind.title, tint: kind.tint, points: points,
+            baseline: series.baseline.filter { $0.date >= cutoff },
+            flatBaseline: points.isEmpty ? nil : flat, baselineName: name, minSpan: minSpan,
+            allowsNegative: kind == .skinTemp, format: { kind.format($0) })
+    }
 }
 
 /// A small line chart with a finger scrubber: a vertical rule on the nearest real day and a callout with
 /// its date and value. The drag only scrubs once it moves sideways; a vertical drag is left to the page.
-private struct ChargeTrendCard: View {
+struct ChargeTrendCard: View {
     let spec: ChargeTrendSpec
     let xDomain: ClosedRange<Date>
+    /// False where it already sits on a card, under a row that names the metric.
+    var isFramed: Bool
+    /// The day under the finger, shared by charts that are read together.
+    var sharedDay: Binding<String?>?
 
-    @State private var selected: ChargeChartPoint? = nil
+    @State private var ownSelection: ChargeChartPoint? = nil
     /// Decided at the first real movement of a touch: true = scrub, false = the page is scrolling.
     @State private var scrubbing: Bool? = nil
 
-    init(spec: ChargeTrendSpec, xDomain: ClosedRange<Date>) {
+    init(spec: ChargeTrendSpec, xDomain: ClosedRange<Date>, isFramed: Bool = true,
+         sharedDay: Binding<String?>? = nil) {
         self.spec = spec
         self.xDomain = xDomain
+        self.isFramed = isFramed
+        self.sharedDay = sharedDay
+    }
+
+    private var selected: ChargeChartPoint? {
+        guard let sharedDay else { return ownSelection }
+        guard let day = sharedDay.wrappedValue else { return nil }
+        return spec.points.first { $0.day == day }
+    }
+
+    private func setSelected(_ point: ChargeChartPoint?) {
+        if let sharedDay { sharedDay.wrappedValue = point?.day } else { ownSelection = point }
     }
 
     var body: some View {
-        StrandCard(padding: TelosSpace.l) {
-            VStack(alignment: .leading, spacing: TelosSpace.s) {
-                header
-                if spec.points.isEmpty {
-                    Text("No readings in this range")
-                        .font(TelosType.footnote)
-                        .foregroundStyle(TelosColor.textTertiary)
-                        .frame(maxWidth: .infinity, minHeight: 120)
-                } else {
-                    chart
-                        .frame(height: 170)
-                }
-                if spec.flatBaseline != nil || !spec.baseline.isEmpty {
-                    legend
-                }
+        if isFramed {
+            StrandCard(padding: TelosSpace.l) { content }
+        } else {
+            content
+        }
+    }
+
+    private var content: some View {
+        VStack(alignment: .leading, spacing: TelosSpace.s) {
+            if isFramed { header }
+            if spec.points.isEmpty {
+                Text("No readings in this range")
+                    .font(TelosType.footnote)
+                    .foregroundStyle(TelosColor.textTertiary)
+                    .frame(maxWidth: .infinity, minHeight: 120)
+            } else {
+                chart
+                    .frame(height: 170)
+            }
+            if spec.flatBaseline != nil || !spec.baseline.isEmpty {
+                legend
             }
         }
     }
@@ -925,14 +1049,14 @@ private struct ChargeTrendCard: View {
                     if dx > 6 || dy > 6 { scrubbing = dx >= dy }
                 }
                 guard scrubbing != false else {
-                    if selected != nil { selected = nil }
+                    if selected != nil { setSelected(nil) }
                     return
                 }
                 select(atX: drag.location.x, proxy: proxy, geo: geo)
             }
             .onEnded { _ in
                 scrubbing = nil
-                selected = nil
+                setSelected(nil)
             }
     }
 
@@ -947,7 +1071,7 @@ private struct ChargeTrendCard: View {
         guard let nearest, nearest != selected else { return }
         var tx = Transaction()
         tx.disablesAnimations = true
-        withTransaction(tx) { selected = nearest }
+        withTransaction(tx) { setSelected(nearest) }
         TelosHaptics.play(.select)
     }
 
@@ -992,7 +1116,8 @@ private struct ChargeTrendCard: View {
         if let flat = spec.flatBaseline { values.append(flat) }
         guard let lo = values.min(), let hi = values.max() else { return 0...1 }
         let span = max(hi - lo, spec.minSpan)
-        let lower = max(0, lo - span * 0.15)
+        let padded = lo - span * 0.15
+        let lower = spec.allowsNegative ? padded : max(0, padded)
         let upper = max(hi + span * 0.6, lower + 1)
         return lower...upper
     }

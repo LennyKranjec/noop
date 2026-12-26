@@ -123,6 +123,21 @@ public enum RoomHistory {
         return out
     }
 
+    /// The recorded sleeps that touch `[from, to]`, oldest first. The same night stored twice, or in blocks no
+    /// more than `joinSeconds` apart, is one span.
+    public static func sleepSpans(_ sleeps: [Span], from: Int, to: Int) -> [Span] {
+        var out: [Span] = []
+        for sleep in sleeps.filter({ $0.seconds > 0 && $0.end > from && $0.start < to })
+            .sorted(by: { $0.start < $1.start }) {
+            if let last = out.last, sleep.start - last.end <= joinSeconds {
+                out[out.count - 1] = Span(start: last.start, end: max(last.end, sleep.end))
+            } else {
+                out.append(sleep)
+            }
+        }
+        return out
+    }
+
     /// Study time and the mean CO₂ during it inside `[from, to)`. The time counts the phases themselves, not
     /// the joined spans, so a pause is not studied time. nil when nothing was studied.
     public struct Study: Equatable, Sendable {
@@ -203,6 +218,16 @@ public enum RoomHistory {
         let end = calendar.date(bySettingHour: 8, minute: 0, second: 0, of: today) ?? today
         return Span(start: Int(start.timeIntervalSince1970), end: max(Int(start.timeIntervalSince1970) + 3_600,
                                                                       min(Int(end.timeIntervalSince1970), nowTs)))
+    }
+
+    /// Room drawn before and after a recorded night, so its start and end can be seen.
+    public static let nightMarginSeconds = 45 * 60
+
+    /// What the night's chart shows: a recorded sleep with a margin on both sides, never past `now`; without a
+    /// recorded sleep the night's hours as they are.
+    public static func nightWindow(_ night: Span, sleeps: [Span], now: Int) -> Span {
+        guard sleeps.contains(night) else { return night }
+        return Span(start: night.start - nightMarginSeconds, end: max(night.end, min(night.end + nightMarginSeconds, now)))
     }
 
     public struct CO2Summary: Equatable, Sendable {

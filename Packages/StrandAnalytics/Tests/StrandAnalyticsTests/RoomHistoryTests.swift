@@ -132,6 +132,26 @@ final class RoomHistoryTests: XCTestCase {
         XCTAssertEqual(RoomHistory.night(now: early, sleeps: [], calendar: calendar).end, at(2026, 1, 15, 5))
     }
 
+    func testSleepSpansJoinDoublesAndKeepNaps() {
+        let t = 1_766_700_000
+        func span(_ from: Int, _ to: Int) -> RoomHistory.Span { RoomHistory.Span(start: t + from, end: t + to) }
+        let sleeps = [span(40_000, 43_000), span(0, 20_000), span(100, 21_000), span(21_060, 28_000),
+                      span(-9_000, -5_000), span(90_000, 95_000), span(30_000, 30_000)]
+        XCTAssertEqual(RoomHistory.sleepSpans(sleeps, from: t, to: t + 86_400), [span(0, 28_000), span(40_000, 43_000)])
+        // A night that began before the window still shows.
+        XCTAssertEqual(RoomHistory.sleepSpans(sleeps, from: t + 10_000, to: t + 30_000), [span(0, 28_000)])
+        XCTAssertEqual(RoomHistory.sleepSpans([], from: t, to: t + 86_400), [])
+    }
+
+    func testTheNightWindowShowsWhereSleepStartsAndEnds() {
+        let night = RoomHistory.Span(start: 100_000, end: 125_000)
+        let margin = RoomHistory.nightMarginSeconds
+        XCTAssertEqual(RoomHistory.nightWindow(night, sleeps: [night], now: 200_000),
+                       RoomHistory.Span(start: 100_000 - margin, end: 125_000 + margin))
+        XCTAssertEqual(RoomHistory.nightWindow(night, sleeps: [night], now: 125_600).end, 125_600)
+        XCTAssertEqual(RoomHistory.nightWindow(night, sleeps: [], now: 200_000), night)
+    }
+
     /// The clocks go forward and back at night; 22:00 to 08:00 is then nine or eleven hours long.
     func testTheNightOfAClockChange() {
         let spring = RoomHistory.night(now: Date(timeIntervalSince1970: TimeInterval(at(2026, 3, 29, 9))), sleeps: [], calendar: calendar)

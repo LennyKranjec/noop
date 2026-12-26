@@ -877,7 +877,7 @@ struct LiquidTodayView: View {
                           detail: vitalsCarry.map { TodayView.carriedCaption(priorDayKey: $0.day, todayKey: anchorKey) },
                           secondLabel: "RHR",
                           secondValue: rhr.map { "\(Int($0)) bpm" } ?? TelosType.absent,
-                          glyph: "waveform.path.ecg", tint: TelosColor.mint, route: .metric("hrv")),
+                          glyph: "waveform.path.ecg", tint: TelosColor.mint, route: .heartVitals),
             HomeStripItem(id: "uv", label: String(localized: "UV Index"),
                           value: uvWeather.map { String(format: "%.1f", $0.uvIndex) } ?? TelosType.absent,
                           detail: uvWeather.map { String(format: String(localized: "peak %.1f"), $0.uvPeak) },

@@ -77,6 +77,8 @@ struct RoomChartModel: Sendable {
     let co2Max: [Stretch]
     let studies: [RoomHistory.Span]
     let breaks: [RoomHistory.Span]
+    /// Recorded sleep. Empty from 30 days on, where a night is a hair's width.
+    let sleeps: [RoomHistory.Span]
     let co2: RoomHistory.CO2Summary?
     let studyDays: [RoomHistory.StudyDay]
 
@@ -88,6 +90,8 @@ struct RoomChartModel: Sendable {
         let limit = Double(max(RoomHistory.maxGapSeconds, bucket))
         return abs(dates[i].timeIntervalSince(date)) <= limit ? points[i] : nil
     }
+
+    func isAsleep(at ts: Int) -> Bool { sleeps.contains { $0.start <= ts && ts <= $0.end } }
 
     func isStudying(at ts: Int) -> Bool { studies.contains { $0.start <= ts && ts <= $0.end } }
 }
@@ -106,13 +110,19 @@ enum RoomChartLoader {
         let calendar = Calendar.current
         let nowTs = Int(now.timeIntervalSince1970)
         let start: Int, end: Int
+        var night: RoomHistory.Span?
+        var sleeps: [RoomHistory.Span] = []
+        if range == .night || range == .day || range == .week {
+            sleeps = await repo.allSleepSessions(days: range == .week ? 9 : 3)
+                .map { RoomHistory.Span(start: $0.effectiveStartTs, end: $0.endTs) }
+        }
         switch range {
         case .night:
-            let sleeps = await repo.allSleepSessions(days: 3)
-                .map { RoomHistory.Span(start: $0.effectiveStartTs, end: $0.endTs) }
-            let night = RoomHistory.night(now: now, sleeps: sleeps, calendar: calendar)
-            start = night.start
-            end = night.end
+            let found = RoomHistory.night(now: now, sleeps: sleeps, calendar: calendar)
+            let window = RoomHistory.nightWindow(found, sleeps: sleeps, now: nowTs)
+            night = found
+            start = window.start
+            end = window.end
         case .day:
             start = nowTs - 86_400
             end = nowTs
@@ -128,13 +138,18 @@ enum RoomChartLoader {
         }
         guard let samples = try? await store.displayRoom(from: start, to: end),
               let phases = try? await store.displayPhases(from: start, to: end) else { return nil }
+        let asleep = RoomHistory.sleepSpans(sleeps, from: start, to: end)
+        let summed = night
         return await runUnescalated(priority: .userInitiated) {
-            build(range, start: start, end: end, samples: samples, phases: phases, calendar: calendar)
+            build(range, start: start, end: end, samples: samples, phases: phases, sleeps: asleep, night: summed,
+                  calendar: calendar)
         }
     }
 
+    /// `night` is what the CO₂ sentence speaks of when more than that is drawn.
     nonisolated static func build(_ range: RoomRange, start: Int, end: Int, samples: [DisplayRoomSample],
-                                  phases: [DisplayPhase], calendar: Calendar) -> RoomChartModel {
+                                  phases: [DisplayPhase], sleeps: [RoomHistory.Span], night: RoomHistory.Span?,
+                                  calendar: Calendar) -> RoomChartModel {
         let bucket = RoomHistory.bucketSeconds(span: end - start)
         let points = RoomHistory.points(samples, bucket: bucket, origin: start)
         func stretches(_ scale: RoomHistory.Scale,
@@ -151,7 +166,8 @@ enum RoomChartLoader {
             lines: lines,
             co2Max: bucket > DisplayHistory.roomStepSeconds ? stretches(.co2) { $0.co2Max } : [],
             studies: RoomHistory.spans(phases, kind: .study), breaks: RoomHistory.spans(phases, kind: .pause),
-            co2: RoomHistory.co2Summary(samples),
+            sleeps: sleeps,
+            co2: RoomHistory.co2Summary(night.map { n in samples.filter { $0.ts >= n.start && $0.ts <= n.end } } ?? samples),
             studyDays: RoomHistory.studyDays(phases, samples: samples, from: start, to: end, calendar: calendar))
     }
 }

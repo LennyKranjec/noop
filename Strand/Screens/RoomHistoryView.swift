@@ -7,8 +7,8 @@ import WhoopProtocol
 // RoomHistoryView.swift — the desk display's readings: on Home, and opened up.
 //
 // FOUR LINES IN ONE PICTURE, each on its own FIXED scale (`RoomHistory.Scale`), so the same height always
-// means the same value and a quiet day looks quiet. Study phases are bands, as workouts are in the heart-rate
-// chart. A hole in the readings is a hole in the line.
+// means the same value and a quiet day looks quiet. Study phases and sleep are bands with their symbol on top,
+// as workouts are in the heart-rate chart. A hole in the readings is a hole in the line.
 //
 // COST: the lines are one `Canvas`, redrawn only when the model or the chosen lines change. The finger's rule
 // and callout are a layer of their own.
@@ -234,6 +234,10 @@ struct RoomHistoryChart: View {
                 Label { Text("Study time") } icon: { Image(systemName: "book.fill") }
                     .font(TelosType.caption)
                     .foregroundStyle(TelosColor.focusInk)
+            } else if model.isAsleep(at: point.ts) {
+                Label { Text("Asleep") } icon: { Image(systemName: "moon.zzz.fill") }
+                    .font(TelosType.caption)
+                    .foregroundStyle(TelosColor.restInk)
             }
         }
         .padding(.horizontal, TelosSpace.s)
@@ -273,6 +277,7 @@ private struct RoomPlot: View {
                 let shading = line == .co2 ? co2Shading(plot, opacity: 1) : .color(line.tint)
                 for stretch in model.lines[line] ?? [] { draw(stretch, shading, &context, plot: plot) }
             }
+            drawSymbols(&context, plot: plot)
         }
         .background(RoundedRectangle(cornerRadius: 10, style: .continuous)
             .fill(TelosColor.surfaceInset.opacity(0.45)).padding(.bottom, labelHeight))
@@ -322,6 +327,12 @@ private struct RoomPlot: View {
     // MARK: Bands
 
     private func drawBands(_ context: inout GraphicsContext, plot: CGSize) {
+        // Sleep under everything else.
+        for span in model.sleeps {
+            let band = rect(span, plot: plot)
+            context.fill(Path(band), with: .color(TelosColor.rest.opacity(0.18)))
+            edges(span, band, TelosColor.rest, &context, plot: plot)
+        }
         // Breaks weaker than study: no edges, no symbol.
         for span in model.breaks {
             context.fill(Path(rect(span, plot: plot)), with: .color(TelosColor.focus.opacity(0.07)))
@@ -329,21 +340,44 @@ private struct RoomPlot: View {
         for span in model.studies {
             let band = rect(span, plot: plot)
             context.fill(Path(band), with: .color(TelosColor.focus.opacity(0.20)))
-            guard band.width >= 6 else { continue }
-            if span.start >= model.start {
-                context.stroke(vertical(band.minX, plot), with: .color(TelosColor.focus.opacity(0.7)),
-                               style: StrokeStyle(lineWidth: TelosStroke.line))
-            }
-            if span.end <= model.end {
-                context.stroke(vertical(band.maxX, plot), with: .color(TelosColor.focus.opacity(0.7)),
-                               style: StrokeStyle(lineWidth: TelosStroke.line, dash: [3, 3]))
-            }
-            if band.width >= 14 {
-                let symbol = Text(Image(systemName: "book.fill")).font(.system(size: 9, weight: .semibold))
-                    .foregroundColor(TelosColor.focusInk)
-                context.draw(symbol, at: CGPoint(x: band.midX, y: plot.height - 9))
+            edges(span, band, TelosColor.focus, &context, plot: plot)
+        }
+    }
+
+    /// A solid line where a band starts, a dashed one where it ends.
+    private func edges(_ span: RoomHistory.Span, _ band: CGRect, _ color: Color,
+                       _ context: inout GraphicsContext, plot: CGSize) {
+        guard band.width >= 6 else { return }
+        if span.start >= model.start {
+            context.stroke(vertical(band.minX, plot), with: .color(color.opacity(0.7)),
+                           style: StrokeStyle(lineWidth: TelosStroke.line))
+        }
+        if span.end <= model.end {
+            context.stroke(vertical(band.maxX, plot), with: .color(color.opacity(0.7)),
+                           style: StrokeStyle(lineWidth: TelosStroke.line, dash: [3, 3]))
+        }
+    }
+
+    /// A moon over sleep, a book over study, at the top and above the lines. Up to a week every band has one,
+    /// however narrow; beyond that only a band wide enough for it. One that would cover another is left out.
+    private func drawSymbols(_ context: inout GraphicsContext, plot: CGSize) {
+        let spacing: CGFloat = 13
+        let showsNarrow = model.end - model.start <= 8 * 86_400
+        var taken: [CGFloat] = []
+        func draw(_ spans: [RoomHistory.Span], _ name: String, _ ink: Color) {
+            for span in spans {
+                let band = rect(span, plot: plot)
+                guard showsNarrow || band.width >= 14 else { continue }
+                let at = min(max(band.midX, spacing / 2), max(spacing / 2, plot.width - spacing / 2))
+                guard !taken.contains(where: { abs($0 - at) < spacing }) else { continue }
+                taken.append(at)
+                let symbol = Text(Image(systemName: name)).font(.system(size: 10, weight: .semibold))
+                    .foregroundColor(ink)
+                context.draw(symbol, at: CGPoint(x: at, y: 9))
             }
         }
+        draw(model.sleeps, "moon.zzz.fill", TelosColor.restInk)
+        draw(model.studies, "book.fill", TelosColor.focusInk)
     }
 
     private func rect(_ span: RoomHistory.Span, plot: CGSize) -> CGRect {
@@ -475,6 +509,11 @@ struct RoomHistoryTile: View {
     @State private var model: RoomChartModel?
     @State private var seq = 0
 
+    private struct LoadKey: Equatable {
+        let seq: Int
+        let refresh: Int
+    }
+
     var body: some View {
         // The Group is there even without a reading, so the first one is noticed.
         Group {
@@ -499,7 +538,8 @@ struct RoomHistoryTile: View {
                 Color.clear.frame(height: 0)
             }
         }
-        .reloadTask(id: seq) { await load() }
+        // The sleep bands come with the night's evaluation, not with the display's readings.
+        .reloadTask(id: LoadKey(seq: seq, refresh: repo.refreshSeq)) { await load() }
         .onReceive(NotificationCenter.default.publisher(for: .displayHistoryStored).receive(on: DispatchQueue.main)) { _ in
             seq += 1
         }
@@ -568,6 +608,7 @@ struct RoomHistoryView: View {
     private struct LoadKey: Equatable {
         let range: RoomRange
         let seq: Int
+        let refresh: Int
     }
 
     var body: some View {
@@ -579,7 +620,7 @@ struct RoomHistoryView: View {
             chartCard
             if let model, !model.studyDays.isEmpty { studyCard(model) }
         }
-        .reloadTask(id: LoadKey(range: range, seq: seq)) { await load() }
+        .reloadTask(id: LoadKey(range: range, seq: seq, refresh: repo.refreshSeq)) { await load() }
         .onReceive(NotificationCenter.default.publisher(for: .displayHistoryStored).receive(on: DispatchQueue.main)) { _ in
             seq += 1
         }
@@ -617,7 +658,7 @@ struct RoomHistoryView: View {
                           spacing: TelosSpace.s) {
                     ForEach(RoomLine.allCases) { toggle($0, hidden: hidden) }
                 }
-                Text("Each line has its own fixed scale. Violet bands are study time; holes are times without a reading. From 7 days on, the dashed CO₂ line shows the highest values.")
+                Text("Each line has its own fixed scale. Bands with a moon are sleep, violet bands with a book are study time; holes are times without a reading. From 7 days on, the dashed CO₂ line shows the highest values.")
                     .font(TelosType.caption)
                     .foregroundStyle(TelosColor.textTertiary)
                     .fixedSize(horizontal: false, vertical: true)
