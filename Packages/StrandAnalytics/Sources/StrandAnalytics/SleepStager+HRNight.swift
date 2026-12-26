@@ -31,6 +31,8 @@ extension SleepStager {
     static let hrNightBridgeMin = 45
     /// Share of the night's minutes that must carry heart rate.
     static let hrNightMinCoverage = 0.5
+    /// From this share of minutes with heart rate on, the wrist events are not asked.
+    static let hrNightTrustedCoverage = 0.8
     /// Heart rate must reach this far into the day before the night is judged (04:00): earlier it may still run.
     static let hrNightJudgedFromS = 4 * 3_600
     /// Waking minutes needed for the waking level (10:00–20:00 local).
@@ -53,7 +55,12 @@ extension SleepStager {
             traceSink?("hr-night: none")
             return nil
         }
-        guard offWristFraction(p, hr: hrS, wristOff: wristOff) < maxOffWristSleepFraction else {
+        // THE PULSE OUTRANKS THE WRIST EVENTS HERE. A lost WRIST_ON makes a worn night look taken off, and this
+        // night is already known to carry a pulse that fell clearly below the waking one and stayed there for
+        // hours. Only where the pulse itself has holes do the events decide.
+        let carried = hrCoverage(from: p.start, to: p.end, hr: hrS)
+        guard offWristFraction(p, hr: hrS, wristOff: carried >= hrNightTrustedCoverage ? [] : wristOff)
+                < maxOffWristSleepFraction else {
             traceSink?("hr-night: dropped gate=offWrist")
             return nil
         }
@@ -75,6 +82,14 @@ extension SleepStager {
                                                              stages: stages),
                             avgHRV: sessionAvgHRV(start: bounds.start, end: bounds.end, rr: rrS, stages: stages),
                             hrOnly: true)
+    }
+
+    /// Share of the minutes in `from..<to` that carry a heart rate.
+    static func hrCoverage(from: Int, to: Int, hr: [HRSample]) -> Double {
+        guard to - from >= 60 else { return 0 }
+        var minutes = Set<Int>()
+        for s in hr where s.bpm > 0 && s.ts >= from && s.ts < to { minutes.insert((s.ts - from) / 60) }
+        return min(1, Double(minutes.count) / Double((to - from) / 60))
     }
 
     /// The night's span before trimming. `hr` must be sorted. Pure.

@@ -16,6 +16,9 @@ struct WaterEntry: TimelineEntry {
     /// Whether tracking is on, off, or NOT KNOWN YET — resolved in the provider, where the App Group is
     /// read once per entry, rather than in the view body, which SwiftUI may evaluate many times.
     let tracking: WidgetSnapshot.WaterTracking
+    /// The day's figure and each window's, resolved with the snapshot: read again in the view body, they
+    /// could come from a later moment than the snapshot beside them.
+    let shown: (ml: Int, windows: [Int])
 }
 
 struct WaterProvider: TimelineProvider {
@@ -26,18 +29,24 @@ struct WaterProvider: TimelineProvider {
         snap.waterMl = 1250
         snap.waterGoalMl = WaterPlan.dayTargetMl
         snap.waterWindowMl = [500, 500, 250, 0, 0, 0]
-        return WaterEntry(date: Date(), snapshot: snap, tracking: .on)
+        return WaterEntry(date: Date(), snapshot: snap, tracking: .on,
+                          shown: WaterWidgetStore.shown(queue: [], snapshot: snap))
     }
 
-    /// One read of the App Group per entry: the snapshot and the mirrored opt-in.
-    private func entry(at date: Date) -> WaterEntry {
+    /// One read of the App Group for all `dates`: the taps, then the snapshot, then the mirrored opt-in.
+    private func entries(at dates: [Date]) -> [WaterEntry] {
+        let queue = WaterWidgetStore.queue()
         let snapshot = WidgetSnapshot.load()
-        return WaterEntry(date: date, snapshot: snapshot,
-                          tracking: WidgetSnapshot.waterTracking(snapshot: snapshot))
+        let tracking = WidgetSnapshot.waterTracking(snapshot: snapshot)
+        return dates.map {
+            WaterEntry(date: $0, snapshot: snapshot, tracking: tracking,
+                       shown: WaterWidgetStore.shown(queue: queue, snapshot: snapshot, now: $0))
+        }
     }
 
     func getSnapshot(in context: Context, completion: @escaping (WaterEntry) -> Void) {
-        completion(context.isPreview ? placeholder(in: context) : entry(at: Date()))
+        completion(context.isPreview ? placeholder(in: context)
+                   : entries(at: [Date()]).first ?? placeholder(in: context))
     }
 
     func getTimeline(in context: Context, completion: @escaping (Timeline<WaterEntry>) -> Void) {
@@ -48,7 +57,7 @@ struct WaterProvider: TimelineProvider {
         let next = min(midnight, now.addingTimeInterval(30 * 60))
         // One entry per window still ahead, so the tile changes window on the minute without the app.
         let dates = [now] + WaterPlan.upcomingStarts(after: now)
-        completion(Timeline(entries: dates.map { entry(at: $0) }, policy: .after(next)))
+        completion(Timeline(entries: entries(at: dates), policy: .after(next)))
     }
 }
 
@@ -60,11 +69,11 @@ struct WaterWidgetView: View {
     /// turned the setting off, and told them to go and switch on something already on.
     private var tracking: WidgetSnapshot.WaterTracking { entry.tracking }
     private var enabled: Bool { tracking == .on }
-    private var ml: Int { WaterWidgetStore.shownMl(snapshot: entry.snapshot, now: entry.date) }
+    private var ml: Int { entry.shown.ml }
     private var goal: Int { max(1, entry.snapshot?.waterGoalMl ?? 2500) }
     private var slotIndex: Int { WaterPlan.index(at: entry.date) }
     private var slot: WaterSlot { WaterPlan.slots[slotIndex] }
-    private var slotMl: Int { WaterWidgetStore.shownWindowMl(slotIndex, snapshot: entry.snapshot, now: entry.date) }
+    private var slotMl: Int { entry.shown.windows.indices.contains(slotIndex) ? entry.shown.windows[slotIndex] : 0 }
     private var fraction: Double { WaterPlan.fraction(slotMl, of: slot) }
 
     /// Water's hue: the Telos luminous `teal` (the reference palette's cyan). A token, so light mode gets

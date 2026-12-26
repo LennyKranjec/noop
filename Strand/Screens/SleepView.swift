@@ -2610,7 +2610,7 @@ private struct SleepFreshnessNote: View {
             hasCurrentNight: current,
             morningReady: calendar.component(.hour, from: now) >= 6,
             syncing: live.backfilling,
-            calculating: intelligence.computing || calculationQueued,
+            calculating: intelligence.scoringLastNight || calculationQueued,
             syncedSinceDayStart: (live.lastSyncedAt ?? 0) >= start.timeIntervalSince1970,
             syncFailed: live.lastSyncError != nil
         )

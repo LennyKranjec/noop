@@ -165,6 +165,12 @@ enum RescoreBackgroundScheduler {
         }
     }
 
+    /// Run `work` under an execution assertion, without a decision: for the last nights alone, which are short
+    /// enough for a background wake where the full pass is not.
+    static func runShort(log: @escaping (String) -> Void, work: () async -> Void) async {
+        await withAssertion(log: log, work: work)
+    }
+
     /// Hold an execution assertion for the duration of `work` so a SHORT pass is not suspended halfway.
     /// A long one still outlives the grant; the assertion's expiry handler is where that becomes visible
     /// in the log and where the work is escalated, rather than the process simply vanishing.

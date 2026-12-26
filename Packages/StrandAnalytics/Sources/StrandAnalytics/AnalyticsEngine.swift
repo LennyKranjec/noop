@@ -38,6 +38,57 @@ public enum AnalyticsEngine {
         return intervals
     }
 
+    /// As above, for a caller that holds the heart rate too: a WRIST_OFF whose WRIST_ON never arrived ends where
+    /// the pulse came back.
+    ///
+    /// WHY. The strap's "back on" event can be lost in a sync. The interval then ran to the end of the read
+    /// window, so every night after it, for up to two days, counted as off the wrist and was dropped although
+    /// its heart rate was complete. A strap that is off has no pulse to report; one that reports it minute after
+    /// minute for half an hour (`wristBackMinutes`) is on again.
+    ///
+    /// A missing ON shows in two ways: no ON at all after the OFF, or a SECOND OFF before the next ON. An
+    /// interval with both of its events is taken as it is.
+    public static func offWristIntervals(events: [WhoopEvent], windowEnd: Int,
+                                         hr: [HRSample]) -> [(start: Int, end: Int)] {
+        let wear = events
+            .filter { $0.kind.hasPrefix("WRIST_OFF") || $0.kind.hasPrefix("WRIST_ON") }
+            .sorted { $0.ts < $1.ts }
+        guard !wear.isEmpty else { return [] }
+        let pulseMinutes = Set(hr.lazy.filter { $0.bpm > 0 }.map { $0.ts / 60 })
+        /// The first moment in `from..<to` from which the pulse is there for `wristBackMinutes`, else `to`.
+        func pulseBack(from: Int, to: Int) -> Int {
+            var run = 0
+            for minute in stride(from: from / 60 + 1, to: to / 60, by: 1) {
+                run = pulseMinutes.contains(minute) ? run + 1 : 0
+                if run == wristBackMinutes { return max(from, (minute - wristBackMinutes + 1) * 60) }
+            }
+            return to
+        }
+        var intervals: [(start: Int, end: Int)] = []
+        var offStart: Int? = nil
+        for e in wear {
+            if e.kind.hasPrefix("WRIST_OFF") {
+                if let s = offStart {
+                    let back = pulseBack(from: s, to: e.ts)
+                    if back < e.ts {                                  // worn in between: the ON is missing
+                        intervals.append((start: s, end: back))
+                        offStart = e.ts
+                    }
+                } else {
+                    offStart = e.ts
+                }
+            } else {
+                if let s = offStart, e.ts > s { intervals.append((start: s, end: e.ts)) }
+                offStart = nil
+            }
+        }
+        if let s = offStart, windowEnd > s { intervals.append((start: s, end: pulseBack(from: s, to: windowEnd))) }
+        return intervals.filter { $0.end > $0.start }
+    }
+
+    /// Minutes in a row that must carry a pulse before a strap last reported off counts as worn again.
+    public static let wristBackMinutes = 30
+
     /// Baselines passed in by the caller (built from prior nights via Baselines).
     public struct ProfileBaselines: Sendable {
         public let hrv: BaselineState?

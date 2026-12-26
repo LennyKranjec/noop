@@ -84,6 +84,57 @@ final class SleepStagerHRNightTests: XCTestCase {
         XCTAssertEqual(Double(found.end - found.start) / 3600, 7.5, accuracy: 0.6)
     }
 
+    private func wrist(_ kind: String, _ hour: Double) -> WhoopEvent {
+        WhoopEvent(ts: midnight + Int(hour * 3600), kind: kind, payload: [:])
+    }
+
+    private func hours(_ spans: [(start: Int, end: Int)]) -> [[Double]] {
+        spans.map { [Double($0.start - midnight) / 3600, Double($0.end - midnight) / 3600] }
+    }
+
+    /// The strap came off for an hour the evening before and its "back on" never arrived: the night is worn.
+    func testALostWristOnDoesNotHideTheNight() throws {
+        let h = hr([Part(from: -14, to: -6, bpm: 76, swing: 8), Part(from: -5, to: -1, bpm: 76, swing: 8),
+                    Part(from: -1, to: 6.5, bpm: 53, swing: 3), Part(from: 6.5, to: 9, bpm: 78, swing: 6)])
+        let events = [wrist("WRIST_OFF", -6)]
+        let end = midnight + 9 * 3600
+        XCTAssertEqual(hours(AnalyticsEngine.offWristIntervals(events: events, windowEnd: end)), [[-6, 9]],
+                       "without the heart rate it runs to the end of the window")
+        let spans = hours(AnalyticsEngine.offWristIntervals(events: events, windowEnd: end, hr: h))
+        XCTAssertEqual(spans.count, 1)
+        XCTAssertEqual(spans[0][0], -6)
+        XCTAssertEqual(spans[0][1], -5, accuracy: 0.05)
+    }
+
+    func testASecondOffWithoutAnOnBetweenIsReadTheSameWay() {
+        let h = hr([Part(from: -14, to: -6, bpm: 76, swing: 8), Part(from: -5, to: 7, bpm: 60, swing: 4),
+                    Part(from: 7.5, to: 9, bpm: 78, swing: 6)])
+        let events = [wrist("WRIST_OFF", -6), wrist("WRIST_OFF", 7), wrist("WRIST_ON", 7.5)]
+        let spans = hours(AnalyticsEngine.offWristIntervals(events: events, windowEnd: midnight + 9 * 3600, hr: h))
+        XCTAssertEqual(spans.count, 2)
+        XCTAssertEqual(spans[0][1], -5, accuracy: 0.05)
+        XCTAssertEqual(spans[1], [7, 7.5])
+    }
+
+    func testAnIntervalWithBothEventsAndAStrapThatStaysOffAreTakenAsTheyAre() {
+        let h = hr(plain)
+        let closed = [wrist("WRIST_OFF", 0), wrist("WRIST_ON", 5)]
+        XCTAssertEqual(hours(AnalyticsEngine.offWristIntervals(events: closed, windowEnd: midnight + 9 * 3600, hr: h)),
+                       [[0, 5]])
+        let silent = hr([Part(from: -14, to: -2, bpm: 76, swing: 8)])
+        XCTAssertEqual(hours(AnalyticsEngine.offWristIntervals(events: [wrist("WRIST_OFF", -2)],
+                                                               windowEnd: midnight + 9 * 3600, hr: silent)), [[-2, 9]])
+    }
+
+    /// Even a claim over the whole night gives way to a pulse without holes that fell and stayed low.
+    func testACompletePulseOutranksTheWristEvents() throws {
+        let h = hr(plain)
+        let found = SleepStager.hrNightSession(dayStart: midnight, hr: h, rr: rr(h), resp: [], gravity: [],
+                                               tzOffsetSeconds: 0,
+                                               wristOff: [(start: midnight - 7200, end: midnight + 9 * 3600)])
+        XCTAssertNotNil(found)
+    }
+
     func testNothingIsClaimedWithoutAClearDrop() {
         XCTAssertNil(night(hr([Part(from: -14, to: 9, bpm: 72, swing: 3)])), "a flat day has no night to see")
         XCTAssertNil(night(hr([Part(from: -14, to: -1, bpm: 76, swing: 8), Part(from: 6.5, to: 9, bpm: 78, swing: 6)])),

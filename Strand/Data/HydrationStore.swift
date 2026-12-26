@@ -29,6 +29,10 @@ enum HydrationStore {
     /// MUST match the Android `NoopPrefs.KEY_HYDRATION_TRACKING` so the toggle reads the same on both.
     static let enabledKey = "noop.hydrationTracking"
 
+    /// The widget taps already written into the log (`WaterTapLedger`). Written beside the drink itself.
+    static let appliedTapsKey = "noop.hydration.appliedTaps"
+    static var appliedTaps: [String] { UserDefaults.standard.stringArray(forKey: appliedTapsKey) ?? [] }
+
     /// IS WATER TRACKING ON — the one read every non-SwiftUI caller goes through.
     ///
     /// The value lives in the APP's `UserDefaults.standard` under `enabledKey`, and that is the source of
@@ -236,6 +240,53 @@ extension Repository {
     @discardableResult
     func logHydration(amountMl: Int, day: String? = nil, at: Date = Date()) async -> Double {
         let dayKey = day ?? Repository.localDayKey(Date())
+        return await hydrationExclusive { await self.logHydrationNow(amountMl: amountMl, day: dayKey, at: at) }
+    }
+
+    /// One hydration write (or read of the published figures) at a time. Each one reads the day's total, waits
+    /// for the database, and writes it back: two overlapping taps both started from the same total, and one of
+    /// them was gone. NEVER called from inside `op`: it would wait for itself.
+    func hydrationExclusive<T: Sendable>(_ op: @escaping @MainActor () async -> T) async -> T {
+        let before = hydrationTail
+        let run = Task { @MainActor in
+            await before?.value
+            return await op()
+        }
+        hydrationTail = Task { _ = await run.value }
+        return await run.value
+    }
+
+    /// Write one widget tap into the log, once. The tap's id is stored beside the drink with nothing awaited
+    /// in between; without a store, or when the write fails, neither is, and the tap stays queued.
+    func applyWaterTap(_ tap: WaterTap) async {
+        await hydrationExclusive {
+            guard tap.ml != 0, !HydrationStore.appliedTaps.contains(tap.id),
+                  let store = await self.storeHandle() else { return }
+            let before = Self.hydrationEntries(day: tap.day)
+            let entries: [HydrationEntry]
+            let total: Double
+            if tap.ml > 0 {
+                entries = HydrationEntries.adding(before, amountMl: tap.ml, at: tap.at)
+                total = await self.hydrationManualTotal(day: tap.day) + Double(tap.ml)
+            } else {
+                entries = HydrationEntries.removing(before, amountMl: -tap.ml)
+                total = HydrationEntries.total(entries)
+            }
+            do {
+                _ = try await store.upsertMetricSeries(
+                    [MetricPoint(day: tap.day, key: HydrationStore.key, value: total)],
+                    deviceId: HydrationStore.sourceId)
+            } catch {
+                return
+            }
+            Self.writeHydrationEntries(entries, day: tap.day)
+            UserDefaults.standard.set(WaterTapLedger.remembering(tap.id, in: HydrationStore.appliedTaps),
+                                      forKey: HydrationStore.appliedTapsKey)
+            self.noteHydrationChanged()
+        }
+    }
+
+    private func logHydrationNow(amountMl: Int, day dayKey: String, at: Date) async -> Double {
         guard amountMl > 0, let store = await storeHandle() else { return await hydrationTotal(day: dayKey) }
         // MANUAL total, never the combined one (#949) — see `hydrationManualTotal`.
         let current = await hydrationManualTotal(day: dayKey)
@@ -268,9 +319,11 @@ extension Repository {
     @discardableResult
     func deleteHydrationEntry(id: UUID, day: String? = nil) async -> Double {
         let dayKey = day ?? Repository.localDayKey(Date())
-        let next = HydrationEntries.removing(Self.hydrationEntries(day: dayKey), id: id)
-        Self.writeHydrationEntries(next, day: dayKey)
-        return await rebankHydrationTotal(entries: next, day: dayKey)
+        return await hydrationExclusive {
+            let next = HydrationEntries.removing(Self.hydrationEntries(day: dayKey), id: id)
+            Self.writeHydrationEntries(next, day: dayKey)
+            return await self.rebankHydrationTotal(entries: next, day: dayKey)
+        }
     }
 
     /// Set an existing entry's amount (a non-positive amount deletes it), then re-derive + re-bank the day
@@ -278,9 +331,11 @@ extension Repository {
     @discardableResult
     func updateHydrationEntry(id: UUID, amountMl: Int, day: String? = nil) async -> Double {
         let dayKey = day ?? Repository.localDayKey(Date())
-        let next = HydrationEntries.updating(Self.hydrationEntries(day: dayKey), id: id, amountMl: amountMl)
-        Self.writeHydrationEntries(next, day: dayKey)
-        return await rebankHydrationTotal(entries: next, day: dayKey)
+        return await hydrationExclusive {
+            let next = HydrationEntries.updating(Self.hydrationEntries(day: dayKey), id: id, amountMl: amountMl)
+            Self.writeHydrationEntries(next, day: dayKey)
+            return await self.rebankHydrationTotal(entries: next, day: dayKey)
+        }
     }
 
     /// Remove `amountMl` from the day's HAND-LOGGED total, flooring at zero.
@@ -296,9 +351,11 @@ extension Repository {
     func removeHydration(amountMl: Int, day: String? = nil) async -> Double {
         let dayKey = day ?? Repository.localDayKey(Date())
         guard amountMl > 0 else { return await hydrationTotal(day: dayKey) }
-        let entries = HydrationEntries.removing(Self.hydrationEntries(day: dayKey), amountMl: amountMl)
-        Self.writeHydrationEntries(entries, day: dayKey)
-        return await rebankHydrationTotal(entries: entries, day: dayKey)
+        return await hydrationExclusive {
+            let entries = HydrationEntries.removing(Self.hydrationEntries(day: dayKey), amountMl: amountMl)
+            Self.writeHydrationEntries(entries, day: dayKey)
+            return await self.rebankHydrationTotal(entries: entries, day: dayKey)
+        }
     }
 
     /// Re-derive the day total from `entries` and upsert it into `metricSeries` (the canonical total). The

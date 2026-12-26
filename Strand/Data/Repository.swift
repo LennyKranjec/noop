@@ -205,6 +205,8 @@ final class Repository: ObservableObject {
     /// so the card sat stale until an unrelated sync landed. Race-free: Repository is @MainActor.
     @Published private(set) var hydrationSeq = 0
     func noteHydrationChanged() { hydrationSeq += 1 }
+    /// The last hydration write or figures read in line (see `hydrationExclusive`).
+    var hydrationTail: Task<Void, Never>?
 
     /// Bumped by every workout write, and the signal that drops the `workoutRows` cache below.
     ///

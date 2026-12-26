@@ -222,15 +222,19 @@ extension WidgetSnapshot {
         var full = snap
         await fillStrip(&full, model: model, recovery: recovery, effortScale: effortScale,
                         effortNow: effortNow, dayHours: stress?.result.hours, now: now)
-        fillWater(&full, model: model, now: now)
-        full.waterMl = Int((await model.repo.hydrationTotal(day: Repository.localDayKey(now))).rounded())
-        // Read AFTER every await above, so figures the Today screen published meanwhile are not lost.
-        let stored = load()
-        mergeStripFallback(stored: stored, into: &full, now: now)
-        // The level comes from the LEDGER, through `LevelBarModel.publish`, and is not in this snapshot's
-        // reach at all. Carried over rather than rebuilt, so a full publish cannot blank it.
-        carryLevel(stored: stored, into: &full)
-        saveAndReloadIfChanged(full, previous: stored, reload: reload)
+        let built = full
+        // In line with the drinks being written, so the total, the windows and the counted taps belong together.
+        await model.repo.hydrationExclusive {
+            var full = built
+            await fillWater(&full, model: model, now: now)
+            // Read AFTER every await above, so figures the Today screen published meanwhile are not lost.
+            let stored = load()
+            mergeStripFallback(stored: stored, into: &full, now: now)
+            // The level comes from the LEDGER, through `LevelBarModel.publish`, and is not in this snapshot's
+            // reach at all. Carried over rather than rebuilt, so a full publish cannot blank it.
+            carryLevel(stored: stored, into: &full)
+            saveAndReloadIfChanged(full, previous: stored, reload: reload)
+        }
     }
 
     /// THE LOCK-SCREEN STRIP'S FIGURES: today's steps, today's effort and its target, stress now.
@@ -413,9 +417,12 @@ extension WidgetSnapshot {
         return (on, WidgetSnapshot.setWaterEnabledMirror(on))
     }
 
-    /// THE WATER WIDGET'S FIGURES: whether tracking is on, today's total and the day's goal.
+    /// THE WATER WIDGET'S FIGURES: whether tracking is on, today's total and the day's goal. Only inside
+    /// `Repository.hydrationExclusive`; the database is read first, everything else after it without a wait.
     @MainActor
-    private static func fillWater(_ snap: inout WidgetSnapshot, model: AppModel, now: Date) {
+    private static func fillWater(_ snap: inout WidgetSnapshot, model: AppModel, now: Date) async {
+        snap.waterMl = Int((await model.repo.hydrationTotal(day: Repository.localDayKey(now))).rounded())
+        snap.waterAppliedTaps = HydrationStore.appliedTaps
         snap.waterEnabled = publishWaterEnabled().on
         snap.waterDay = Repository.localDayKey(now)
         snap.waterGoalMl = model.repo.hydrationGoalML(profileSex: model.profile.sex)
@@ -426,17 +433,36 @@ extension WidgetSnapshot {
     /// Republish only the water, after a drink was logged or the widget's own taps were drained.
     @MainActor
     static func publishWater(from model: AppModel) async {
-        guard var snap = load() else {
+        guard load() != nil else {
             await publish(from: model)
             return
         }
-        let previous = snap
-        let now = Date()
-        fillWater(&snap, model: model, now: now)
-        snap.waterMl = Int((await model.repo.hydrationTotal(day: Repository.localDayKey(now))).rounded())
-        // A water write does not bump the day, so `updated` stays — the strip still knows whose figures
-        // it is holding.
-        saveAndReloadIfChanged(snap, previous: previous)
+        await model.repo.hydrationExclusive {
+            let now = Date()
+            var water = WidgetSnapshot.placeholder
+            await fillWater(&water, model: model, now: now)
+            // Loaded AFTER the wait: a level, a step count or a pulse published meanwhile must not be put back.
+            let queue = WaterWidgetStore.queue()
+            guard let previous = load() else { return }
+            var snap = previous
+            snap.waterEnabled = water.waterEnabled
+            snap.waterDay = water.waterDay
+            snap.waterMl = water.waterMl
+            snap.waterGoalMl = water.waterGoalMl
+            snap.waterWindowMl = water.waterWindowMl
+            snap.waterAppliedTaps = water.waterAppliedTaps
+            // A water write does not bump the day, so `updated` stays — the strip still knows whose figures
+            // it is holding.
+            saveAndReloadIfChanged(snap, previous: previous, reload: false)
+            // Only the water tile draws these, and only a figure it is not showing yet is worth a redraw: a tap
+            // that moved from the queue into the total changes nothing on it.
+            let before = WaterWidgetStore.shown(queue: queue, snapshot: previous, now: now)
+            let after = WaterWidgetStore.shown(queue: queue, snapshot: snap, now: now)
+            if before != after || previous.waterGoalMl != snap.waterGoalMl
+                || previous.waterEnabled != snap.waterEnabled {
+                WidgetCenter.shared.reloadTimelines(ofKind: WaterWidgetStore.widgetKind)
+            }
+        }
     }
 
     /// THE HYDRATION TOGGLE JUST MOVED. Make the widget agree, now.

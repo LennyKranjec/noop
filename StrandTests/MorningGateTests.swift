@@ -239,6 +239,12 @@ final class MorningGateTests: XCTestCase {
         i.syncError = nil
         XCTAssertTrue(MorningGate.detail(i, stage: .timedOut).contains("may still"))
         XCTAssertFalse(MorningGate.headline(.timedOut).isEmpty)
+        // Everything synced and evaluated, and still no night: the page says that, not "the rest of the night".
+        var done = MorningGateInputs()
+        done.analysisCompletedAt = Date()
+        done.nightProblem = "Why."
+        XCTAssertTrue(MorningGate.detail(done, stage: .timedOut).hasSuffix("Why."))
+        XCTAssertEqual(MorningGate.headline(.timedOut, done), "NO NIGHT FOUND")
         for stage in [MorningGateStage.syncing, .analysing, .scoring, .ready, .timedOut] {
             XCTAssertFalse(MorningGate.headline(stage).isEmpty)
             XCTAssertFalse(MorningGate.detail(i, stage: stage).isEmpty)

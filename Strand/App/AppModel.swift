@@ -621,7 +621,8 @@ final class AppModel: ObservableObject {
             // before the launch refresh below triggers the first level load.
             LevelBarModel.shared.dataInFlight = { [weak self] in
                 guard let self else { return false }
-                return self.intelligence.computing || self.hasActiveImport || self.live.backfilling
+                return self.intelligence.scoringLastNight || self.intelligence.fullPassOwed
+                    || self.hasActiveImport || self.live.backfilling
             }
             #if DEBUG
             // DEBUG-only: when launched with `--demo-seed`, populate a deterministic synthetic
@@ -654,6 +655,9 @@ final class AppModel: ObservableObject {
                 try? await Task.sleep(nanoseconds: 1_000_000_000)  // 1 s, re-check; ~3 min cap then proceed
                 importWaited += 1
             }
+            // LAST NIGHT BEFORE EVERYTHING ELSE: the passes below can take minutes, and an app closed during them
+            // had saved nothing of it.
+            if await self.intelligence.scoreLastNights() { await LevelBarModel.shared.reload(repo: self.repo) }
             // One-shot on-upgrade heal (#547): purge rows a bad-clock strap dated to scattered garbage
             // (far-past / bogus-2027 / FUTURE) from an older build, then rescore the real days. Runs
             // BEFORE the Effort rescore + analyzeRecent loop so both operate on a cleaned DB. Persisted
@@ -959,6 +963,16 @@ final class AppModel: ObservableObject {
         // the #1538 report while never producing a score. Decide first whether this pass can finish here,
         // and hand it to a background-processing task when it cannot. A no-op on macOS, and on iOS a
         // foreground pass is never deferred.
+        // THE LAST NIGHTS DO NOT WAIT FOR THAT DECISION. The full pass is put off in the background once it was
+        // too long, so a night synced at six was still unscored when the app was opened. In the morning hours the
+        // newest two days are scored on their own, at most every twenty minutes.
+        if RescoreBackgroundScheduler.isBackgrounded,
+           (4..<14).contains(Calendar.current.component(.hour, from: Date())),
+           Date().timeIntervalSince(IntelligenceEngine.lastNightsScoredAt ?? .distantPast) > 20 * 60 {
+            await RescoreBackgroundScheduler.runShort(log: { [live] line in live.append(log: line) }) {
+                await intelligence.scoreLastNights()
+            }
+        }
         await RescoreBackgroundScheduler.run(log: { [live] line in live.append(log: line) }) {
             await intelligence.analyzeRecent(skipIfUnchanged: true)
         }

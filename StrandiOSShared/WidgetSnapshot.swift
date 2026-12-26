@@ -75,6 +75,8 @@ public struct WidgetSnapshot: Codable, Equatable {
     public var waterGoalMl: Int?
     /// What was drunk in each window of the drinking plan, in ml, in the plan's order (`waterDay`'s day).
     public var waterWindowMl: [Int]?
+    /// The widget's own taps these figures already contain (`WaterTapLedger`).
+    public var waterAppliedTaps: [String]?
 
     // THE LEVEL WIDGET. Optional for the same reason as every field above.
     /// The level of the day the app is SHOWING, rounded exactly as the radar rounds it, and the day that
@@ -415,6 +417,7 @@ public struct WidgetSnapshot: Codable, Equatable {
             || previous.waterMl != next.waterMl
             || previous.waterGoalMl != next.waterGoalMl
             || previous.waterWindowMl != next.waterWindowMl
+            || previous.waterAppliedTaps != next.waterAppliedTaps
             || previous.levelValue != next.levelValue
             || previous.levelDay != next.levelDay
             || previous.levelCoverage != next.levelCoverage

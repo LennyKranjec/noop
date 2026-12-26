@@ -1,22 +1,17 @@
 #if os(iOS)
 import Foundation
+import StrandDesign
 
 extension AppModel {
     /// Write the water widget's queued taps into the real log, then republish the widget.
     ///
     /// Each tap keeps the day it was made on. An add goes in as a drink; a removal takes back from the
-    /// newest drinks first, as the Today tile's minus does.
+    /// newest drinks first, as the Today tile's minus does. A tap that could not be written stays in the queue.
     @MainActor
     func drainPendingWater() async {
-        let items = WaterWidgetStore.drain()
-        guard !items.isEmpty else { return }
-        for item in items {
-            if item.ml > 0 {
-                await repo.logHydration(amountMl: item.ml, day: item.day, at: item.at)
-            } else {
-                await repo.removeHydration(amountMl: -item.ml, day: item.day)
-            }
-        }
+        let taps = WaterTapLedger.waiting(WaterWidgetStore.queue(), applied: HydrationStore.appliedTaps)
+        guard !taps.isEmpty else { return }
+        for tap in taps { await repo.applyWaterTap(tap) }
         await WidgetSnapshot.publishWater(from: self)
     }
 

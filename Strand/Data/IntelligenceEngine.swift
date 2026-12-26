@@ -50,6 +50,39 @@ final class IntelligenceEngine: ObservableObject {
     /// the very next pass cannot re-arm a second time (the Android twin is hard-bounded to exactly one
     /// re-pass; this mirrors it). Reset by any pass whose heal finds nothing, restoring the budget.
     private var healRearmedThisCycle = false
+    /// A pass is running whose first step already scored and saved last night (see `recentFirstDays`): what is
+    /// left of it re-scores the days before. Whoever waits for LAST NIGHT need not wait for that.
+    private(set) var onlyOlderDaysLeft = false
+    /// The last nights are in, but the days before them were never scored by this version: the Level, which
+    /// also reads those and is written once, waits for the full pass. Cleared by the next one.
+    private(set) var fullPassOwed = false
+    /// The fingerprint the last nights were last scored against.
+    private var lastNightsKey: String?
+
+    /// THE LAST NIGHTS FIRST. A pass scores its 21 days in one go and saves at the very end. After a launch it
+    /// has nothing to reuse, so it can take minutes, and an app closed before the end had saved nothing: the
+    /// next launch started over, and last night never appeared. So a cold pass, and the launch itself, score
+    /// these newest days on their own first and save them.
+    nonisolated static let recentFirstDays = 2
+
+    /// Score and save only last night and the day before it. False when nothing changed since the last full
+    /// pass, or another pass is running (it does the same first).
+    @discardableResult
+    func scoreLastNights() async -> Bool {
+        let ran = await analyzeRecent(maxDays: Self.recentFirstDays, force: true, skipIfUnchanged: true,
+                                      recentOnly: true)
+        // A request that arrived meanwhile asked for a full pass.
+        if pendingForcedRescore, !computing {
+            pendingForcedRescore = false
+            if RescoreBackgroundScheduler.isBackgrounded {
+                // A full pass started here would be cut off; the owed mark has it run on the next opening.
+                RescoreBackgroundScheduler.markRescoreOwed()
+            } else {
+                Task { await self.analyzeRecent(force: true) }
+            }
+        }
+        return ran
+    }
 
     /// #1005 BATTERY: in-memory per-day reuse for `analyzeRecent`'s pass-1 loop, keyed by day → (per-day
     /// cache key, the scored `DayScan`). On a heavy user (21 nights, ~178 k HR rows/night, a 1.26 GB store)
@@ -942,6 +975,55 @@ final class IntelligenceEngine: ObservableObject {
 
     private static func noteAnalysisCurrent() {
         UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: lastCompletedAnalysisKey)
+        noteLastNightsScored()
+    }
+
+    /// When LAST NIGHT was last scored and saved: a full pass, or the newest days on their own. What the
+    /// morning waits for; the days before it are `lastCompletedAnalysisAt`'s.
+    static let lastNightsScoredKey = "intelligence.lastNightsScoredAt.v1"
+
+    static var lastNightsScoredAt: Date? {
+        let t = UserDefaults.standard.double(forKey: lastNightsScoredKey)
+        return t > 0 ? Date(timeIntervalSince1970: t) : lastCompletedAnalysisAt
+    }
+
+    private static func noteLastNightsScored() {
+        UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: lastNightsScoredKey)
+    }
+
+    /// Whether last night may still change through a pass in flight.
+    var scoringLastNight: Bool { computing && !onlyOlderDaysLeft }
+
+    /// The day's owner, unless the heart rate of its night lies under another WHOOP of the wearer.
+    ///
+    /// The heart rate chart draws every registered WHOOP together, the scoring reads ONE. After a strap is
+    /// paired anew, a night recorded under the other entry was plain to see and never scored. It moves only when
+    /// the owner has next to none of the night and the other entry has it; a locked choice is never touched.
+    nonisolated static func nightOwner(day: String, dayOwner: String, dayStart: Int, store: WhoopStore,
+                                       devices: [PairedDevice], registry: DeviceRegistryStore) async -> String {
+        // Never from a ring or a watch the wearer made the source of the day.
+        guard dayOwner == Repository.whoopSource
+                || devices.first(where: { $0.id == dayOwner })?.brand.caseInsensitiveCompare("WHOOP") == .orderedSame
+        else { return dayOwner }
+        let whoops = ([dayOwner] + devices.filter { $0.brand.caseInsensitiveCompare("WHOOP") == .orderedSame }
+            .map(\.id) + [Repository.whoopSource]).reduce(into: [String]()) { if !$0.contains($1) { $0.append($1) } }
+        guard whoops.count > 1 else { return dayOwner }
+        guard (try? registry.dayOwner(day))?.deviceId == nil else { return dayOwner }
+        var rows: [(id: String, count: Int)] = []
+        for id in whoops {
+            let count = (try? await store.hrFingerprint(deviceId: id, from: dayStart - 2 * 3_600,
+                                                        to: dayStart + 7 * 3_600))?.count ?? 0
+            rows.append((id, count))
+        }
+        return pickNightOwner(dayOwner: dayOwner, rows: rows)
+    }
+
+    /// `rows`: heart-rate rows per WHOOP over 22:00–07:00. Pure.
+    nonisolated static func pickNightOwner(dayOwner: String, rows: [(id: String, count: Int)]) -> String {
+        let own = rows.first { $0.id == dayOwner }?.count ?? 0
+        guard let best = rows.max(by: { $0.count < $1.count }), best.id != dayOwner,
+              best.count >= minHrSamples, own * 10 < best.count else { return dayOwner }
+        return best.id
     }
 
     /// UserDefaults flag guarding the one-shot #547 implausible-timestamp DB heal (below). Set once the
@@ -1025,8 +1107,12 @@ final class IntelligenceEngine: ObservableObject {
     /// default) is the normal pass, byte-identical to before.
     @discardableResult
     func analyzeRecent(maxDays: Int = 21, force: Bool = true, skipIfUnchanged: Bool = false,
-                       asOf: Int? = nil) async -> Bool {
+                       asOf: Int? = nil, recentOnly: Bool = false) async -> Bool {
         let historical = asOf != nil
+        // `recentOnly`: the same pass over fewer days. The personal traits (sleep need, regularity, usual
+        // bedtime, skin temperature anchor) are still learned over the normal window, and nothing that describes
+        // the whole window (watermark, "last completed analysis", weekly figures) is written.
+        let partial = historical || recentOnly
         // #899-A: a concurrent pass already holds the lock. A NON-forced idle tick is safe to drop (the
         // in-flight pass already covers the same window). But a FORCED call is a real update path (a
         // post-backfill rescore after a sync) , dropping it would leave a freshly-synced night unscored
@@ -1096,12 +1182,30 @@ final class IntelligenceEngine: ObservableObject {
         let trigger = !force ? "idle" : (skipIfUnchanged ? "post-offload" : "forced")
         let hadNew = wmKey.isEmpty || storedWatermark != wmKey
         diagnosticSink?("re-score: trigger=\(trigger) "
-                        + "newData=\(hadNew ? "yes" : "no (nothing changed since last run)")", nil)
+                        + "newData=\(hadNew ? "yes" : "no (nothing changed since last run)")"
+                        + (recentOnly ? " recentOnly" : ""), nil)
+
+        // A cold pass: last night first, saved on its own (see `recentFirstDays`). Its days stay in the reuse
+        // cache, so the full pass below does not pay for them twice.
+        // Also with a warm cache while today has no night yet: that is what is being waited for.
+        // A plainly forced pass may follow an edit of last night itself, so for it an equal key proves nothing.
+        var leadInDone = !partial && (!force || skipIfUnchanged) && !wmKey.isEmpty && lastNightsKey == wmKey
+        let today = Repository.localDayKey(Date())
+        let nightMissing = (repo.days.last { $0.day == today }?.totalSleepMin ?? 0) <= 0
+        if !partial, !leadInDone, maxDays > Self.recentFirstDays,
+           dayScanCache.count <= Self.recentFirstDays || (force && nightMissing) {
+            leadInDone = await analyzeRecent(maxDays: Self.recentFirstDays, force: true, recentOnly: true)
+        }
+        // CHECKED AGAIN: everything above waited, and another caller may have started a pass meanwhile. Two at
+        // once did the same work twice and took twice as long.
+        guard !computing else { if force && !historical { pendingForcedRescore = true }; return false }
 
         // #1005: time the whole pass — the trigger line above records WHY; this records how many nights
         // and how long (the CPU cost per run), so a re-score STORM is visible in the strap log.
         let reScoreStart = Date()
         computing = true
+        onlyOlderDaysLeft = leadInDone
+        if recentOnly, storedWatermark == nil { fullPassOwed = true }
         // #1538: the pass is now past every gate and will do real work. Mark it started durably, so that a
         // process killed mid-pass leaves evidence a LATER process can read — the killed process itself gets
         // no chance to record anything. Cleared beside the watermark at the end; there is no early return
@@ -1121,7 +1225,7 @@ final class IntelligenceEngine: ObservableObject {
         // written only on success".
         // A historical chunk neither records nor settles the background-rescore debt: it is one slice of a
         // resumable pass, and its short cost would teach `RescoreBackgroundPolicy` the wrong figure.
-        let owedToken: String? = historical ? nil : RescoreBackgroundScheduler.markRescoreOwed()
+        let owedToken: String? = partial ? nil : RescoreBackgroundScheduler.markRescoreOwed()
         // #899-A re-arm: clear the lock, then if a forced rescore was dropped while this pass held it,
         // run it ONCE. The flag is cleared BEFORE the re-invoke (a single re-arm), so a forced call landing
         // DURING the re-invoke re-arms it again but a quiet one does not , this can never recurse unbounded.
@@ -1129,7 +1233,10 @@ final class IntelligenceEngine: ObservableObject {
         // `computing` is already false, so its own `guard !computing` passes and it rescores the new data.
         defer {
             computing = false
-            if pendingForcedRescore {
+            onlyOlderDaysLeft = false
+            if !partial { fullPassOwed = false }
+            // A recent-only pass leaves the request to its caller, which runs the full pass next.
+            if pendingForcedRescore, !recentOnly {
                 pendingForcedRescore = false
                 // Carry THIS pass's window into the re-pass: a heal firing during a wide one-shot pass
                 // must re-score the same width, not the default 21 days (Kotlin re-passes with the same
@@ -1240,6 +1347,8 @@ final class IntelligenceEngine: ObservableObject {
             ?? Self.midnightLocal(now, offsetSec: tzOffset)
         let oldestScanStart = scanDays.last.map { Int($0.start.timeIntervalSince1970) }
             ?? nowLocalMidnight - (maxDays - 1) * 86_400
+        // Where the personal traits are learned from: the normal window, however few days are scored.
+        let traitStart = recentOnly ? min(oldestScanStart, nowLocalMidnight - 20 * 86_400) : oldestScanStart
 
         // ── Learned habitual midsleep (#547) ──────────────────────────────────
         // Compute the user's habitual midsleep ONCE per run from the trailing sleep history so the
@@ -1252,7 +1361,7 @@ final class IntelligenceEngine: ObservableObject {
         // and the Sleep tab resolve to the identical block. (#547)
         let (habitualMidsleepSec, nightlyHours) = await Self.computeHabitualSleep(
             store: store, importedId: deviceId, computedId: deviceId + "-noop",
-            windowStart: oldestScanStart - 86_400 - StreamReadCap.lookbackSeconds,
+            windowStart: traitStart - 86_400 - StreamReadCap.lookbackSeconds,
             windowEnd: now, offsetSec: tzOffset)
         // Wave 0 (SL1/T1): personal sleep REGULARITY + population-anchored NEED, computed ONCE from the
         // trailing per-night durations and threaded to every analyzeDay below (mirrors the midsleep
@@ -1270,8 +1379,8 @@ final class IntelligenceEngine: ObservableObject {
         // key. nil on cold start (the day-median gate alone, as before).
         let sleepHRNights = await Self.bankedSleepHRNights(
             store: store, importedId: deviceId, computedId: deviceId + "-noop",
-            windowStart: oldestScanStart - StreamReadCap.lookbackSeconds - Self.sleepHRBaselineHorizonS,
-            windowEnd: now, limit: max(400, (maxDays + 31) * 6))
+            windowStart: traitStart - StreamReadCap.lookbackSeconds - Self.sleepHRBaselineHorizonS,
+            windowEnd: now, limit: max(400, (max(maxDays, 21) + 31) * 6))
         let sleepConsistency = VitalityEngine.sleepConsistency(nightlyHours: Array(nightlyHours.suffix(28)))
         let sleepNeedHours = AnalyticsEngine.Rest.personalizedNeedHours(nightlyHours: nightlyHours,
                                                                         age: profile.age)
@@ -1457,7 +1566,7 @@ final class IntelligenceEngine: ObservableObject {
             var skippedSleepDays: [(day: String, hrSamples: Int)] = []
             // #938: the WHOOP 4.0 ADC offset is per-device, not per-night. Learn one anchor per owner
             // from the whole scan window and reuse it for every night so cross-night deviations survive.
-            let skinAnchorScanFrom = oldestScanStart - StreamReadCap.lookbackSeconds
+            let skinAnchorScanFrom = traitStart - StreamReadCap.lookbackSeconds
             let skinAnchorScanTo = nowLocalMidnight + 18 * 3_600
             var skinAnchorByOwner: [String: Double] = [:]
             var skinAnchorResolvedOwners = Set<String>()
@@ -1532,9 +1641,11 @@ final class IntelligenceEngine: ObservableObject {
                 // this resolves to `deviceId` (active strap, has data → priority 0), so nothing changes; with
                 // multiple sources the day is scored from exactly one (active strap > other live straps >
                 // imports, or a locked override). Falls back to `deviceId` if the registry is unreadable.
-                let owner = await Self.resolveDayOwner(day: day, from: from, to: to, store: store,
-                                                       devices: regDevices, activeId: regActiveId,
-                                                       registry: registry, fallbackDeviceId: ownerFallbackId)
+                let dayOwner = await Self.resolveDayOwner(day: day, from: from, to: to, store: store,
+                                                          devices: regDevices, activeId: regActiveId,
+                                                          registry: registry, fallbackDeviceId: ownerFallbackId)
+                let owner = await Self.nightOwner(day: day, dayOwner: dayOwner, dayStart: dayStart, store: store,
+                                                  devices: regDevices, registry: registry)
 
                 // ── #1005 BATTERY: per-day reuse (see `dayScanCache`) ───────────────────────────────
                 // Reuse this night's already-scored `DayScan` when its scored inputs are provably unchanged
@@ -1698,7 +1809,7 @@ final class IntelligenceEngine: ObservableObject {
                 // short off-wrist tail survives. Pairing needs WRIST_ON too (to bound each interval); a span
                 // still open at the window end closes at `to`. Empty when the strap emitted no wrist events.
                 let wristEvents = (try? await store.events(deviceId: owner, from: from, to: to, limit: 50_000)) ?? []
-                let wristOff = AnalyticsEngine.offWristIntervals(events: wristEvents, windowEnd: to)
+                let wristOff = AnalyticsEngine.offWristIntervals(events: wristEvents, windowEnd: to, hr: hr)
 
                 // Calendar-day window for the ADDITIVE daily totals (steps + calories). The night window
                 // above is anchored to the current time-of-day and ends at dayStart+12h, so for a PAST
@@ -1900,7 +2011,9 @@ final class IntelligenceEngine: ObservableObject {
                 dayScoreSeconds += Date().timeIntervalSince(tScore0)
                 // Last night only: what the store holds for it, so a screen without a night can say why.
                 if dayStart == nowLocalMidnight, let window = coverageWindow {
-                    NightEvidence.measure(day: day, hr: hr, rr: rr, gravity: grav, window: window).save()
+                    NightEvidence.measure(day: day, hr: hr, rr: rr, gravity: grav, window: window,
+                                          offWrist: AnalyticsEngine.offWristIntervals(events: wristEvents,
+                                                                                      windowEnd: to)).save()
                 }
                 // #195: whole-night HRV cleaning-pipeline summary for the always-on strap log, so a "reads ~2x
                 // too high" report is triageable without the HRV test mode: RMSSD vs SDNN (rmssd >> sdnn =
@@ -1936,6 +2049,8 @@ final class IntelligenceEngine: ObservableObject {
                             gravCount: grav.count, stepCount: steps.count,
                             providedCount: providedSleep.count, windowHours: windowHours,
                             skinCount: skin.count)
+                            // What the strap's own "taken off" events claim: a lost "back on" hid whole nights.
+                            + " offWrist=" + wristOff.map { "\(($0.end - $0.start) / 60)m" }.joined(separator: "+")
                     } else {
                         hrvDiag = nil
                     }
@@ -2182,7 +2297,7 @@ final class IntelligenceEngine: ObservableObject {
             // midnight) and carry a one-line reuse diagnostic on the same channel as the skipped-day lines.
             let dayCacheWindow = Set(scanDays.map {
                 AnalyticsEngine.dayString(Int($0.start.timeIntervalSince1970), offsetSec: $0.utcOffsetSeconds) })
-            dayScanCacheLocal = dayScanCacheLocal.filter { dayCacheWindow.contains($0.key) }
+            if !recentOnly { dayScanCacheLocal = dayScanCacheLocal.filter { dayCacheWindow.contains($0.key) } }
             if let line = skippedSleepDaysLine(skippedSleepDays, minHrSamples: IntelligenceEngine.minHrSamples) {
                 skippedDayLines.append(line)
             }
@@ -2346,6 +2461,16 @@ final class IntelligenceEngine: ObservableObject {
             histRhrByDay[d.day] = d.restingHr.map(Double.init)
             histRespByDay[d.day] = d.respRateBpm
         }
+        // The skin baseline is folded from this pass's own nights: with few days scored, the banked nights
+        // before them stand in, so the deviation (and Charge) does not lose its term.
+        if recentOnly {
+            let scored = Set(scanned.map { $0.result.daily.day })
+            let from = AnalyticsEngine.dayString(traitStart, offsetSec: tzOffset)
+            for row in (try? await store.dailyMetrics(deviceId: computedId, from: from, to: "9999-12-31")) ?? []
+            where !scored.contains(row.day) {
+                if let v = row.skinTempC { nightlySkinByDay[row.day] = v }
+            }
+        }
         Self.mergeNightlyIntoHistory(&histHrvByDay, nightlyHrvByDay)
         Self.mergeNightlyIntoHistory(&histRhrByDay, nightlyRhrByDay)
         Self.mergeNightlyIntoHistory(&histRespByDay, nightlyRespByDay)
@@ -2420,7 +2545,7 @@ final class IntelligenceEngine: ObservableObject {
         // Publish the device-era cut so the Charge breakdown (`ChargeBreakdownWiring`), which rebuilds the
         // respiration baseline outside this pass, cuts at the SAME day. 0 = single-brand history (no cut).
         // Not from a HISTORICAL chunk: its window may not reach the current device era at all.
-        if !historical { UserDefaults.standard.set(respEraEpoch, forKey: ChargeBreakdownWiring.respEraEpochKey) }
+        if !partial { UserDefaults.standard.set(respEraEpoch, forKey: ChargeBreakdownWiring.respEraEpochKey) }
         let respEpoch = max(recoveryEpoch, respEraEpoch)
         // #1614: the per-night HRV fold, traced. HRV ONLY, deliberately: it is Charge's dominant driver
         // and the one whose spread the score divides by, so tracing all four baselines would quadruple
@@ -2578,7 +2703,8 @@ final class IntelligenceEngine: ObservableObject {
             habitualMidsleepSec: habitualMidsleepSec,
             ticksPerStep: up.stepTicksPerStep,
             mode: dayCycleMode,
-            cache: dayCycleCache,
+            // Its own cache for few days: the shared one is pruned to the window it is given.
+            cache: recentOnly ? DayCycleIntelligenceIntegration.Cache() : dayCycleCache,
             profile: up,
             maxHROverride: maxHR,
             effortMethod: effortMethodGlobal,
@@ -3007,6 +3133,7 @@ final class IntelligenceEngine: ObservableObject {
         // resting HR, which the engine's computed-only `dailies` never carries). Captured here so the
         // Fitness Age gate can't be undercut by this pass's own scoring/eviction. Windowed to the range.
         let faPriorDaily = await repo.dailyMetrics(fromDay: oldestDay, toDay: newestDay)
+        var saved = true
 
         // Score provenance is metric-specific and lives outside dayOwnership (which remains solely a
         // resolver override). Persist scores + provenance atomically so a failed write can never label an
@@ -3048,7 +3175,7 @@ final class IntelligenceEngine: ObservableObject {
             }
             markerSources = sourceIds
         }
-        try? await store.persistComputedScores(
+        do { try await store.persistComputedScores(
             dailyMetrics: persistedDailies,
             metricPoints: restPoints,
             provenance: Array(provenanceByCell.values),
@@ -3059,6 +3186,14 @@ final class IntelligenceEngine: ObservableObject {
             additionalMetricPoints: markerPoints,
             replaceMetricSourceIds: markerSources
         )
+            NightEvidence.saveError = nil
+        } catch {
+            // It used to be swallowed, and the pass then called itself complete: the scores were gone and
+            // nothing would compute them again until new data arrived.
+            saved = false
+            NightEvidence.saveError = String(describing: error)
+            diagnosticSink?("re-score: SAVING THE SCORES FAILED — \(error)", nil)
+        }
 
         // Now evict only the STALE computed rows in the window , those a prior (e.g. UTC-keyed) run left
         // behind that the current local-keyed run no longer produces. Read the window, diff against the
@@ -3071,7 +3206,7 @@ final class IntelligenceEngine: ObservableObject {
         // covers the window, so eviction runs exactly as before; `persistComputedScores` is guarded the
         // same way, so an empty pass leaves the persisted window untouched. Twin of the Android
         // WhoopDao.replaceComputedScoreWindow empty guard.
-        if !persistedDailies.isEmpty {
+        if saved, !persistedDailies.isEmpty {
             let freshKeys = Set(persistedDailies.map { $0.day })
             let existingWindow = (try? await store.dailyMetrics(deviceId: computedId, from: oldestDay, to: newestDay)) ?? []
             for stale in existingWindow where !freshKeys.contains(stale.day) {
@@ -3108,7 +3243,8 @@ final class IntelligenceEngine: ObservableObject {
             // ONE WRITER for VO₂max: `Repository.bankNoopVo2Max`. This pass's fallback is the rough heart-rate ratio
             // that path refuses, and both used to share one key.
             .filter { $0.key != "vo2max_est" }
-        if !faPts.isEmpty {
+        // The weekly figures need the week, not the last two days of it.
+        if !recentOnly, !faPts.isEmpty {
             try? await store.persistMetricSeriesWithProvenance(
                 points: faPts,
                 provenance: Self.vo2MaxProvenance(points: faPts, waistCm: profile.waistCm),
@@ -3132,7 +3268,7 @@ final class IntelligenceEngine: ObservableObject {
             rmssd: vHRVs.isEmpty ? nil : IntelligenceEngine.medianOf(vHRVs),
             rmssdNorm: VitalityEngine.rmssdNorm(forAge: Double(profile.age)),
             steps: vSteps.isEmpty ? nil : vSteps.reduce(0, +) / Double(vSteps.count))
-        if let vRes = VitalityEngine.compute(vInputs) {
+        if !recentOnly, let vRes = VitalityEngine.compute(vInputs) {
             let satKey = IntelligenceEngine.saturdayKey(onOrBefore: newestDay)
             _ = try? await store.upsertMetricSeries([
                 MetricPoint(day: satKey, key: "vitality", value: vRes.vitality),
@@ -3489,7 +3625,7 @@ final class IntelligenceEngine: ObservableObject {
         // scored window (a bout's startTs can drift as more HR arrives, which would otherwise orphan
         // stale rows under the (deviceId,startTs,sport) key), then re-insert.
         _ = try? await store.deleteWorkouts(deviceId: computedId, sport: "detected",
-                                            from: windowStart, to: now)
+                                            from: recentOnly ? oldestScanStart : windowStart, to: now)
         if !workoutRows.isEmpty {
             _ = try? await store.upsertWorkouts(workoutRows, deviceId: computedId)
             await MainActor.run { repo.noteWorkoutsChanged() }
@@ -3517,7 +3653,7 @@ final class IntelligenceEngine: ObservableObject {
         // A HISTORICAL chunk skips both: its newest resting HR may be years old (the manual workouts are
         // re-scored by the recent pass that ends the one-shot rescore), and its nights are not the recent
         // ones the screens read `results` for.
-        if !historical {
+        if !partial {
             let measuredResting = WakingRestingHR.fromSleep(out.first(where: { $0.rhr != nil })?.rhr.map(Double.init))
             await rescoreManualWorkouts(store: store, profile: up, restingHR: measuredResting,
                                         effortMethod: effortMethodGlobal)
@@ -3539,7 +3675,7 @@ final class IntelligenceEngine: ObservableObject {
         // #836/#sleep-sync: record the complete raw-analysis fingerprint this run scored against, so a later
         // NON-forced tick can short-circuit while it's unchanged. Written ONLY at the end of a completed run (never on an
         // early guard-return), so an interrupted/failed run can't advance the watermark past unscored data.
-        if !historical, !wmKey.isEmpty { UserDefaults.standard.set(wmKey, forKey: Self.analyzeWatermarkKey) }
+        if !partial, saved, !wmKey.isEmpty { UserDefaults.standard.set(wmKey, forKey: Self.analyzeWatermarkKey) }
         markPostLoopPhase("tail")
         diagnosticSink?(AnalysisPhaseTally.logLine(scope: "postLoop", postLoopPhases), nil)
         // #1538: clear the started-mark and bank how long a COMPLETED pass costs on this install. The
@@ -3547,7 +3683,7 @@ final class IntelligenceEngine: ObservableObject {
         // background wake from one that never could, instead of guessing from a constant — the cost varies
         // by more than an order of magnitude with history size.
         let elapsed = Date().timeIntervalSince(reScoreStart)
-        let settled = historical
+        let settled = partial
             || RescoreBackgroundScheduler.markRescoreCompleted(seconds: elapsed, owedToken: owedToken)
         diagnosticSink?("re-score: done — scored \(scoredNights.count) night(s) in \(Int(elapsed * 1000)) ms (#1005)", nil)
         // #1681: a pass that completes while leaving the mark SET looks identical in a capture to one that
@@ -3558,15 +3694,19 @@ final class IntelligenceEngine: ObservableObject {
                             + "was running, so the mark stays and another pass will run (#1681)", nil)
         }
         // A historical chunk says nothing about whether the RECENT days are analysed.
-        if !historical { Self.noteAnalysisCurrent() }
-        return true
+        if !partial, saved { Self.noteAnalysisCurrent() }
+        if !historical, saved {
+            Self.noteLastNightsScored()
+            lastNightsKey = wmKey
+        }
+        return saved
     }
 
     /// UserDefaults key for the #836 idle-tick gate: the complete raw-analysis fingerprint the last completed
     /// `analyzeRecent` scored against. A non-forced tick whose current fingerprint equals this skips the
     /// 21-day rescore; cleared implicitly by any scoring-stream insert (the fingerprint moves), so it self-heals.
-    /// `.2`: the night is also looked for in the heart rate, so the recent days are scored once more.
-    private static let analyzeWatermarkKey = "noop.analyzeWatermark.2"
+    /// `.3`: a lost "back on the wrist" no longer hides a night, so the recent days are scored once more.
+    private static let analyzeWatermarkKey = "noop.analyzeWatermark.3"
 
     /// CAPTURE-B (#814/#799): build the universal `dayOwner …` self-diagnostic line VERBATIM (the Test
     /// Centre export parser depends on this exact shape). `readId` is the owner this day was read+scored

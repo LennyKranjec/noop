@@ -1,7 +1,6 @@
 #if os(iOS)
 import Foundation
 import AppIntents
-import WidgetKit
 import StrandDesign
 
 // WaterWidgetStore.swift — the water widget's + and −, without opening the app.
@@ -12,20 +11,14 @@ import StrandDesign
 // published total plus whatever is pending — the wearer sees the glass land at once.
 //
 // THE APP PICKS IT UP AS SOON AS IT CAN. The tap posts a Darwin notification; the app, which keeps
-// running in the background for the strap, drains the queue into the real log the moment it hears it,
-// and again whenever it comes to the front. Nothing is lost if it is not running: the queue simply waits.
+// running in the background for the strap, writes the queued taps into the real log the moment it hears
+// it, and again whenever it comes to the front. Nothing is lost if it is not running: the queue simply waits.
+// It never empties the queue: it publishes which taps its total contains (see `WaterTapLedger`).
 //
 // A CHANGE CARRIES ITS DAY. A glass tapped at 23:59 belongs to the day it was tapped on, even if the app
 // only drains it after midnight.
 
 public enum WaterWidgetStore {
-
-    /// One tap: a signed amount in ml on a local day.
-    public struct Pending: Codable, Equatable, Sendable {
-        public let day: String
-        public let ml: Int
-        public let at: Date
-    }
 
     /// The glass one tap adds or removes. The Today tile's own glass, so both surfaces agree.
     public static let glassMl = 250
@@ -38,51 +31,36 @@ public enum WaterWidgetStore {
 
     private static var defaults: UserDefaults? { UserDefaults(suiteName: WidgetSnapshot.suiteName) }
 
-    /// Everything waiting to be written into the log.
-    public static func pending() -> [Pending] {
-        guard let data = defaults?.data(forKey: key),
-              let items = try? JSONDecoder().decode([Pending].self, from: data) else { return [] }
-        return items
-    }
+    /// Two taps handled at once in the extension must not read the same queue and write over each other.
+    private static let lock = NSLock()
 
-    /// The net pending change for `day`.
-    public static func pendingMl(day: String) -> Int {
-        pending().filter { $0.day == day }.reduce(0) { $0 + $1.ml }
+    /// Every tap still in the queue, counted already or not. WRITTEN BY THE WIDGET ALONE.
+    public static func queue() -> [WaterTap] {
+        guard let data = defaults?.data(forKey: key),
+              let items = try? JSONDecoder().decode([WaterTap].self, from: data) else { return [] }
+        return items
     }
 
     /// Queue a change, and tell the app.
     public static func enqueue(ml: Int, day: String, at: Date = Date()) {
         guard ml != 0, let defaults else { return }
-        var items = pending()
-        items.append(Pending(day: day, ml: ml, at: at))
+        lock.lock()
+        let items = WaterTapLedger.enqueuing(WaterTap(day: day, ml: ml, at: at), onto: queue(),
+                                             applied: WidgetSnapshot.load()?.waterAppliedTaps ?? [])
         if let data = try? JSONEncoder().encode(items) { defaults.set(data, forKey: key) }
+        lock.unlock()
         CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(),
                                              CFNotificationName(darwinName as CFString), nil, nil, true)
     }
 
-    /// Take everything queued. The app calls this and writes each change into the real log.
-    public static func drain() -> [Pending] {
-        guard let defaults else { return [] }
-        let items = pending()
-        if !items.isEmpty { defaults.removeObject(forKey: key) }
-        return items
-    }
-
-    /// What the widget shows for today: the published total plus anything still pending, never below 0.
-    public static func shownMl(snapshot: WidgetSnapshot?, now: Date = Date()) -> Int {
-        let today = WidgetSnapshot.dayKey(now)
-        let published = snapshot?.waterDay == today ? (snapshot?.waterMl ?? 0) : 0
-        return max(0, published + pendingMl(day: today))
-    }
-
-    /// What the widget shows for plan window `index` today: the published figure plus the taps still pending
-    /// that were made inside it, never below 0.
-    public static func shownWindowMl(_ index: Int, snapshot: WidgetSnapshot?, now: Date = Date()) -> Int {
-        let today = WidgetSnapshot.dayKey(now)
-        let windows = snapshot?.waterDay == today ? (snapshot?.waterWindowMl ?? []) : []
-        let published = windows.indices.contains(index) ? windows[index] : 0
-        let waiting = WaterPlan.totals(pending().filter { $0.day == today }.map { (at: $0.at, ml: $0.ml) })
-        return max(0, published + (waiting.indices.contains(index) ? waiting[index] : 0))
+    /// What the widget shows on the day of `now`: the published figures plus the taps they do not hold yet.
+    /// `queue` must be read BEFORE `snapshot`: the other way round, a tap counted and pruned in between would
+    /// be in neither.
+    public static func shown(queue: [WaterTap], snapshot: WidgetSnapshot?,
+                             now: Date = Date()) -> (ml: Int, windows: [Int]) {
+        WaterTapLedger.shown(day: WidgetSnapshot.dayKey(now), queue: queue, publishedDay: snapshot?.waterDay,
+                             publishedMl: snapshot?.waterMl, publishedWindows: snapshot?.waterWindowMl,
+                             applied: snapshot?.waterAppliedTaps)
     }
 }
 
@@ -96,7 +74,7 @@ public struct AddWaterIntent: AppIntent {
 
     public func perform() async throws -> some IntentResult {
         WaterWidgetStore.enqueue(ml: WaterWidgetStore.glassMl, day: WidgetSnapshot.dayKey())
-        WidgetCenter.shared.reloadTimelines(ofKind: WaterWidgetStore.widgetKind)
+        // WidgetKit redraws the widget itself when this returns.
         return .result()
     }
 }
@@ -110,12 +88,13 @@ public struct RemoveWaterIntent: AppIntent {
     public init() {}
 
     public func perform() async throws -> some IntentResult {
-        let shown = WaterWidgetStore.shownMl(snapshot: WidgetSnapshot.load())
+        let queue = WaterWidgetStore.queue()
+        let shown = WaterWidgetStore.shown(queue: queue, snapshot: WidgetSnapshot.load()).ml
         let amount = min(WaterWidgetStore.glassMl, shown)
         if amount > 0 {
             WaterWidgetStore.enqueue(ml: -amount, day: WidgetSnapshot.dayKey())
         }
-        WidgetCenter.shared.reloadTimelines(ofKind: WaterWidgetStore.widgetKind)
+        // WidgetKit redraws the widget itself when this returns.
         return .result()
     }
 }

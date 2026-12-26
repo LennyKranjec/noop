@@ -17,7 +17,7 @@ import SwiftUI
 //      backlog (`LiveState.historyPendingSync`), and — while a strap is actually connected — a sync that
 //      COMPLETED after the flow opened (`LiveState.lastSyncedAt`).
 //   2. THE PASS THAT SCORES THE NIGHT HAS FINISHED. Nothing computing or importing, and
-//      `IntelligenceEngine.lastCompletedAnalysisAt` is later than that last sync — the night's rows are
+//      `IntelligenceEngine.lastNightsScoredAt` is later than that last sync — the night's rows are
 //      no use until something has scored them.
 //   3. TODAY'S LEVEL IS RESOLVED. A committed `LevelLedger` entry for today, or an honest "no level for
 //      today: last night wasn't recorded". Never a stand-in and never a placeholder.
@@ -56,6 +56,8 @@ struct MorningGateInputs: Equatable {
     /// The first moment today's level CAN be written: the night's wake + `LevelLedger.wakeSettle`. Nil when
     /// the wake is not known yet, or the day is already written.
     var levelDueAt: Date?
+    /// Why the evaluated night yielded nothing, in words. Nil while there is a night, or none was looked for.
+    var nightProblem: String?
     /// The last sync's own failure, when it had one. Named rather than hidden behind a spinner.
     var syncError: String?
     /// When the morning flow opened — the moment its forced sync started. A sync that completed BEFORE
@@ -186,13 +188,28 @@ enum MorningGate {
             return "Last night is in, scored, and today's level is set."
         case .timedOut:
             if let error = i.syncError { return "Gave up waiting: \(error)." }
+            // NAME WHICH OF THE THREE IS MISSING. One sentence about "the rest of the night" stood here for all
+            // of them, also when everything was synced and evaluated.
+            if !syncOutstanding(i), !analysisOutstanding(i) {
+                if let problem = i.nightProblem { return "Everything is synced and evaluated. " + problem }
+                return "Last night is in and evaluated. Today's level is still being worked out and will appear "
+                    + "on Home. The figures below may still move."
+            }
+            if !syncOutstanding(i) {
+                return "Everything is synced. The evaluation is still running; you can go on, and the figures "
+                    + "below may still move."
+            }
             return "This is taking longer than it should. You can go on — the figures below may still "
                 + "move once the rest of the night lands."
         }
     }
 
     /// The overline over the waiting block.
-    static func headline(_ stage: MorningGateStage) -> String {
+    static func headline(_ stage: MorningGateStage, _ i: MorningGateInputs? = nil) -> String {
+        if stage == .timedOut, let i, !syncOutstanding(i) {
+            if analysisOutstanding(i) { return "STILL EVALUATING" }
+            return i.nightProblem == nil ? "LEVEL TO FOLLOW" : "NO NIGHT FOUND"
+        }
         switch stage {
         case .syncing: return "SYNCING LAST NIGHT"
         case .analysing: return "SCORING THE NIGHT"
@@ -252,7 +269,7 @@ final class MorningGateModel: ObservableObject {
     private func publish(_ next: (MorningGateStage, MorningGateInputs)) {
         if inputs != next.1 { inputs = next.1 }
         let detail = MorningGate.detail(next.1, stage: next.0)
-        let headline = MorningGate.headline(next.0)
+        let headline = MorningGate.headline(next.0, next.1)
         if stage != next.0 { stage = next.0 }
         if self.detail != detail { self.detail = detail }
         if self.headline != headline { self.headline = headline }
@@ -265,9 +282,13 @@ final class MorningGateModel: ObservableObject {
         i.now = Date()
         i.levelResolved = levelResolved
         i.levelDueAt = levelDueAt
-        i.analysisCompletedAt = IntelligenceEngine.lastCompletedAnalysisAt
+        i.analysisCompletedAt = IntelligenceEngine.lastNightsScoredAt
         if let model = resolvedAppModel(nil) {
             let live = model.live
+            let today = Repository.localDayKey(i.now)
+            if (model.repo.days.last { $0.day == today }?.totalSleepMin ?? 0) <= 0 {
+                i.nightProblem = NightEvidence.load(day: today)?.text
+            }
             i.strapLinked = live.connected
             i.offloadRunning = live.backfilling
             i.backlogPending = live.historyPendingSync
@@ -276,7 +297,7 @@ final class MorningGateModel: ObservableObject {
             i.syncChunks = live.backfilling ? live.syncChunksThisSession : nil
             // The same three writers the level ledger refuses to settle during — one expression of "the
             // store is being written", so the gate and the ledger cannot disagree about it.
-            i.analysisRunning = model.intelligence.computing || model.hasActiveImport || live.backfilling
+            i.analysisRunning = model.intelligence.scoringLastNight || model.hasActiveImport || live.backfilling
         }
         return (MorningGate.stage(i), i)
     }
