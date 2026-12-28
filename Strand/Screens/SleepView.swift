@@ -272,10 +272,9 @@ struct SleepView: View {
                 await repo.editSleepTimes(detectedStartTs: edit.detectedStartTs, oldEndTs: edit.wakeTs,
                                           storedStagesJSON: edit.stagesJSON,
                                           newStartTs: newBedTs, newEndTs: newWakeTs)
-                // Re-score the day so the dashboard aggregates (Rest / recovery) honor the corrected
-                // sleep window, not just the Sleep tab's session view; then refresh the read cache.
-                await intelligence.analyzeRecent()
-                await repo.refresh()
+                // Every figure of that night follows: Rest, Charge, HRV, resting HR and the level. Not awaited,
+                // so the sheet closes at once.
+                Task { await intelligence.rescoreAfterSleepEdit(endTs: newWakeTs) }
             }, onDelete: {
                 // Delete = the edit path minus the re-insert: drop this session so every metric
                 // recomputes immediately as if the night were never recorded, durably tombstoned so a
@@ -284,8 +283,7 @@ struct SleepView: View {
                 // deleted row into its ORIGINAL namespace and lifts the tombstone.
                 let snapshot = await repo.deleteSleepSession(detectedStartTs: edit.detectedStartTs,
                                                              endTs: edit.wakeTs)
-                await intelligence.analyzeRecent()
-                await repo.refresh()
+                Task { await intelligence.rescoreAfterSleepEdit(endTs: edit.wakeTs) }
                 // `edit.bedTs` is the effective (displayed) onset, so the banner shows the same clock
                 // time the user saw for this night.
                 if let snapshot { presentSleepUndo(snapshot, displayStart: edit.bedTs, windowEnd: edit.wakeTs) }
@@ -307,8 +305,7 @@ struct SleepView: View {
                             bedLabel: "Nap started", wakeLabel: "Nap ended") { startTs, endTs in
                 await repo.addManualNap(startTs: startTs, endTs: endTs)
                 // Re-score so the day's aggregates pick up the new session, exactly like an edit.
-                await intelligence.analyzeRecent()
-                await repo.refresh()
+                Task { await intelligence.rescoreAfterSleepEdit(endTs: endTs) }
             }
         }
         // The wake-buzz sheet hangs off the SCAFFOLD, deliberately NOT off the content `Group` (which
@@ -356,8 +353,7 @@ struct SleepView: View {
     private func undoSleepDelete(_ banner: SleepUndoBanner) async {
         sleepUndoTask?.cancel()
         await repo.undoDeleteSleepSession(banner.snapshot)
-        await intelligence.analyzeRecent()
-        await repo.refresh()
+        Task { await intelligence.rescoreAfterSleepEdit(endTs: banner.snapshot.session.endTs) }
         await MainActor.run { withAnimation(.easeOut(duration: 0.2)) { sleepUndo = nil } }
     }
 
@@ -1042,7 +1038,7 @@ struct SleepView: View {
         let s = night.stages
         guard let effPct = efficiencyPct(night) else { return false }
         return SleepView.isStagingLowConfidence(
-            asleepMin: s.asleep, deepMin: s.deep, remMin: s.rem, efficiency: effPct / 100.0)
+            asleepMin: s.asleep - s.unmeasured, deepMin: s.deep, remMin: s.rem, efficiency: effPct / 100.0)
     }
 
     /// True when this night was staged on SPARSE motion coverage — the persisted `stagingSparse` flag the
@@ -1063,6 +1059,7 @@ struct SleepView: View {
         let group = SleepView.mainNightGroup(night.sourceBlocks,
                                              habitualMidsleepSec: night.habitualMidsleepSec)
         return HypnogramCoverage.groupFraction(group.isEmpty ? night.sourceBlocks : group)
+            ?? (night.stages.unmeasured > 0 ? 0 : nil)
     }
 
     /// Pure H9 gate (unit-testable without a live view) — true when a night's staging is low-confidence:
@@ -2280,6 +2277,8 @@ struct SleepView: View {
             case "light": stage = .light; stages.light += minutes
             case "deep": stage = .deep; stages.deep += minutes
             case "rem": stage = .rem; stages.rem += minutes
+            // Counted as sleep, drawn as a gap: no stage is known for it.
+            case UnmeasuredSleep.stage: stages.unmeasured += minutes; continue
             default: continue
             }
             intervals.append(SleepInterval(

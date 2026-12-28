@@ -388,6 +388,8 @@ final class LevelBarModel: ObservableObject {
             UserDefaults.standard.removeObject(forKey: LevelLedger.rescoreRequestedKey)
         }
         guard ledger.isWritable else { return }
+        guard await rewriteCorrectedNights(repo: repo, calendar: calendar, levelKey: levelKey, now: now,
+                                           generation: gen) else { return }
 
         var days = repo.days
         guard let firstKey = days.lazy.map(\.day).min(),
@@ -500,6 +502,49 @@ final class LevelBarModel: ObservableObject {
         ledger.commit(batch)
         if let t = settledThrough { ledger.markSettled(from: spanFrom, through: t) }
         if backfilling { ledger.markBackfilled() }
+    }
+
+    /// A NIGHT THE WEARER CORRECTED REACHES THE LEVEL. Its day is scored again with the same formula and scale,
+    /// and so are the written days after it whose seven-day means contain it. False when the store is being
+    /// written or a newer load took over: the caller stops and the retry looks again.
+    private func rewriteCorrectedNights(repo: Repository, calendar: Calendar, levelKey: String, now: Date,
+                                        generation gen: Int) async -> Bool {
+        let edited = await repo.editedNightDays(days: LevelLedger.correctionDays + 1)
+        guard gen == generation else { return false }
+        guard !ledger.daysToCorrect(levelDay: levelKey, byDay: LevelWiring.byDay(repo.days), edited: edited,
+                                    calendar: calendar).isEmpty else { return true }
+        let series = await readSeries(repo: repo, backfill: false)
+        guard gen == generation else { return false }
+        guard !dataInFlight() else { scheduleRetry(repo: repo); return false }
+        let days = repo.days
+        let byDay = LevelWiring.byDay(days)
+        var again = Set<String>()
+        for day in ledger.daysToCorrect(levelDay: levelKey, byDay: byDay, edited: edited, calendar: calendar) {
+            // Times just corrected to a few minutes ago: written once that night is really over.
+            if let wake = LevelLedger.wakeTime(day: day, series: series, calendar: calendar) {
+                let settledAt = wake.addingTimeInterval(LevelLedger.wakeSettle)
+                if now < settledAt {
+                    scheduleRetry(repo: repo, after: settledAt.timeIntervalSince(now) + LevelLedger.settleCheckSlack)
+                    continue
+                }
+            }
+            for ahead in 0..<LevelEngine.rollingDays {
+                guard let key = LevelWiring.shift(day, ahead, calendar), key <= levelKey else { break }
+                if ahead == 0 || ledger.entry(key) != nil { again.insert(key) }
+            }
+        }
+        guard !again.isEmpty else { return true }
+        let baselines = LevelBaselineStore.resolve {
+            LevelWiring.baselineHistory(days: days, series: series, calendar: calendar)
+        }
+        let rewritten: [FrozenLevel] = again.sorted().compactMap { key in
+            guard case .level(let level)? = LevelLedger.settle(
+                day: key, byDay: byDay, series: series, baselines: baselines, calendar: calendar,
+                deadlinePassed: true, backfilled: ledger.entry(key)?.backfilled ?? false, now: now) else { return nil }
+            return level
+        }
+        ledger.replace(rewritten)
+        return true
     }
 
     /// The snapshot the strip draws — every figure in it read from the ledger.
@@ -667,6 +712,7 @@ final class LevelBarModel: ObservableObject {
             calm = await repo.bankedDaytimeRmssd()
         }
 
+        let editedNights = await repo.editedNightDays(days: Swift.max(60, width))
         let rows = await repo.workoutRows()
         let hrMax = StrainScorer.robustObservedHRmax(workoutPeaks: rows.compactMap { $0.maxHr.map(Double.init) })
         let cardio = LevelWiring.cardioByDay(rows, hrMax: hrMax)
@@ -675,7 +721,7 @@ final class LevelBarModel: ObservableObject {
         if lastLiftingDataDay != lastLift { lastLiftingDataDay = lastLift }
         return LevelSeries(vo2max: vo2, muscleByDay: muscle, meditation: meditation,
                            sleepTimings: timings, daytimeRmssd: calm, strengthIndex: strength,
-                           cardioByDay: cardio)
+                           cardioByDay: cardio, editedNightDays: editedNights)
     }
 
 }

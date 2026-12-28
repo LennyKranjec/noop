@@ -71,6 +71,8 @@ public enum SleepMerge {
     /// exactly as they always were, and this gate cannot reach them.
     static func richness(_ s: CachedSleepSession) -> Int {
         guard hasStages(s) else { return 0 }
+        // A night the wearer corrected is theirs, whatever share of it was measured.
+        if s.userEdited { return 2 }
         return HypnogramCoverage.isHoled(s) ? 1 : 2
     }
 

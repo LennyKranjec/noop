@@ -22,6 +22,11 @@ extension SleepStager {
     static let hrNightMinContrastBpm = 8.0
     /// How far from the night's low towards the waking level still counts as asleep.
     static let hrNightBandShare = 0.40
+    /// The second look, when the first finds no night: a heart rate that sinks all night long is inside the
+    /// narrow band only for its last hours, and the night was lost although the waking level stood well above it.
+    static let hrNightWideBandShare = 0.60
+    static let hrNightWideBandMaxMult = 1.40
+    static let hrNightWideMinContrastBpm = 14.0
     /// The band is at least this wide (the ordinary swing inside a night) and at most this share above the low.
     static let hrNightBandMinBpm = 6.0
     static let hrNightBandMaxMult = 1.25
@@ -51,7 +56,10 @@ extension SleepStager {
                                sleepHRBaseline: Double? = nil,
                                traceSink: ((String) -> Void)? = nil) -> SleepSession? {
         let hrS = hr.sorted { $0.ts < $1.ts }
-        guard let p = hrNightRun(dayStart: dayStart, hr: hrS, tzOffsetSeconds: tzOffsetSeconds) else {
+        guard let p = hrNightRun(dayStart: dayStart, hr: hrS, tzOffsetSeconds: tzOffsetSeconds)
+                ?? hrNightRun(dayStart: dayStart, hr: hrS, tzOffsetSeconds: tzOffsetSeconds,
+                              bandShare: hrNightWideBandShare, bandMaxMult: hrNightWideBandMaxMult,
+                              minContrastBpm: hrNightWideMinContrastBpm) else {
             traceSink?("hr-night: none")
             return nil
         }
@@ -93,7 +101,10 @@ extension SleepStager {
     }
 
     /// The night's span before trimming. `hr` must be sorted. Pure.
-    static func hrNightRun(dayStart: Int, hr: [HRSample], tzOffsetSeconds: Int) -> Period? {
+    static func hrNightRun(dayStart: Int, hr: [HRSample], tzOffsetSeconds: Int,
+                           bandShare: Double = SleepStager.hrNightBandShare,
+                           bandMaxMult: Double = SleepStager.hrNightBandMaxMult,
+                           minContrastBpm: Double = SleepStager.hrNightMinContrastBpm) -> Period? {
         let from = dayStart - hrNightOpensBeforeS
         let to = dayStart + hrNightClosesAfterS
         guard let newest = hr.last?.ts, newest >= dayStart + hrNightJudgedFromS else { return nil }
@@ -119,8 +130,8 @@ extension SleepStager {
         } else {
             return nil
         }
-        guard awake - low >= hrNightMinContrastBpm else { return nil }
-        let band = min(low * hrNightBandMaxMult, low + max(hrNightBandMinBpm, hrNightBandShare * (awake - low)))
+        guard awake - low >= minContrastBpm else { return nil }
+        let band = min(low * bandMaxMult, low + max(hrNightBandMinBpm, bandShare * (awake - low)))
 
         // Asleep minutes, on a rolling median: one stir or one spike does not end a night.
         let asleep: [Int] = perMinute.indices.filter { i in

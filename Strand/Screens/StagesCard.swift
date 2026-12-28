@@ -240,7 +240,7 @@ struct StageDetailView: View {
         let s = night.stages
         guard let effPct = efficiencyPct(night) else { return false }
         return SleepView.isStagingLowConfidence(
-            asleepMin: s.asleep, deepMin: s.deep, remMin: s.rem, efficiency: effPct / 100.0)
+            asleepMin: s.asleep - s.unmeasured, deepMin: s.deep, remMin: s.rem, efficiency: effPct / 100.0)
     }
 
     /// True when this night was staged on SPARSE motion coverage — the persisted `stagingSparse` flag the
@@ -260,6 +260,7 @@ struct StageDetailView: View {
         let group = SleepView.mainNightGroup(night.sourceBlocks,
                                              habitualMidsleepSec: night.habitualMidsleepSec)
         return HypnogramCoverage.groupFraction(group.isEmpty ? night.sourceBlocks : group)
+            ?? (night.stages.unmeasured > 0 ? 0 : nil)
     }
 
     /// The H9 low-confidence note shown beneath the stage breakdown — a warning-tinted badge plus a

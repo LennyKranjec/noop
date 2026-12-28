@@ -7,7 +7,7 @@ enum AppChangelog {
 
     /// Bump this when you add a release below. The "What's New" sheet shows automatically when the
     /// stored last-seen version is behind this. (Decoupled from the bundle version on purpose.)
-    static let currentVersion = "12.1.12"
+    static let currentVersion = "12.1.13"
 
     struct Release: Identifiable {
         let version: String
@@ -19,6 +19,18 @@ enum AppChangelog {
 
     /// Newest first.
     static let releases: [Release] = [
+        Release(
+            version: "12.1.13",
+            title: "A corrected night counts everywhere",
+            date: "December 2026",
+            items: [
+                "**Correct the times of a night and everything follows at once:** stages, HRV, resting heart rate, Rest, Charge and the level, including the level already written for that day.",
+                "**Hours without strap data are no longer called light sleep.** They count as sleep without a stage, and are staged as soon as the data arrives.",
+                "**A very short night no longer sets the level right away.** It waits for the rest of the data or your correction, until 14:00 at the latest.",
+                "**Nights with a heart rate that only sinks towards morning** are found as well.",
+                "**Progression:** every exercise has its own tile, text on the left and the curve on the right.",
+            ]
+        ),
         Release(
             version: "12.1.12",
             title: "Every value opens its chart",

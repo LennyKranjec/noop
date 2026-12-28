@@ -2245,9 +2245,20 @@ final class Repository: ObservableObject {
         // imported night (no strap data at all) AND for the transient case where the user edits BEFORE
         // a sync has imported this window , the latter then self-heals on the next post-sync
         // `analyzeRecent` (see `selfHealEditedStages`), which re-derives the real stages once raw lands.
-        let stagesJSON = await restageFromRaw(start: safeStartTs, end: safeEndTs)
-            ?? SleepWindowReclip.reclip(stagesJSON: storedStagesJSON, sessionStart: detectedStartTs,
-                                        oldEnd: oldEndTs, newStart: safeStartTs, newEnd: safeEndTs)
+        let restaged = await restageFromRaw(start: safeStartTs, end: safeEndTs)
+        let stored = AnalyticsEngine.decodeStages(storedStagesJSON)
+        let stagesJSON: String?
+        if let restaged {
+            stagesJSON = restaged
+        } else if !stored.isEmpty {
+            // What was measured stays as it was; the hours the wearer added are sleep of unknown stage, not
+            // time awake.
+            stagesJSON = AnalyticsEngine.encodeStages(
+                UnmeasuredSleep.filling(stored, start: safeStartTs, end: safeEndTs))
+        } else {
+            stagesJSON = SleepWindowReclip.reclip(stagesJSON: storedStagesJSON, sessionStart: detectedStartTs,
+                                                  oldEnd: oldEndTs, newStart: safeStartTs, newEnd: safeEndTs)
+        }
         // Apply to the source that actually OWNS this block, resolved against every namespace the Sleep
         // tab can display (computed precedence preserved by ordering). Stop at the first source that
         // matched, so a coincidental same-startTs row in another namespace never takes a second edit —
@@ -2412,11 +2423,10 @@ final class Repository: ObservableObject {
               let window = SleepEditGuard.clampedEditWindow(
                   start: startTs, end: endTs, now: Int(Date().timeIntervalSince1970)) else { return }
         let (safeStartTs, safeEndTs) = window
-        // Stage from raw over the chosen window; fall back to a single awake block when the strap has no
-        // dense data there yet (the self-heal re-stages once raw arrives). A nap's efficiency is the asleep
-        // fraction of the staged window; nil for the fallback (no real stages yet).
+        // Stage from raw over the chosen window; without data there it is sleep of unknown stage (the
+        // self-heal re-stages once raw arrives). A nap's efficiency is the asleep fraction of the window.
         let stagesJSON = await restageFromRaw(start: safeStartTs, end: safeEndTs)
-            ?? AnalyticsEngine.encodeStages([StageSegment(start: safeStartTs, end: safeEndTs, stage: "wake")])
+            ?? AnalyticsEngine.encodeStages(UnmeasuredSleep.filling([], start: safeStartTs, end: safeEndTs))
         let efficiency = sleepEfficiency(fromStagesJSON: stagesJSON)
         _ = try? await store.insertManualSleepSession(
             deviceId: computedDeviceId, startTs: safeStartTs, endTs: safeEndTs,
@@ -2455,8 +2465,9 @@ final class Repository: ObservableObject {
         let grav = (try? await store.gravitySamples(deviceId: deviceId, from: lo, to: hi, limit: 200_000)) ?? []
         let inWindowGravity = grav.lazy.filter { $0.ts >= start && $0.ts <= end }.count
         let windowSeconds = max(1, end - start)
-        guard inWindowGravity >= max(20, windowSeconds / 120) else { return nil }
         let hr = (try? await store.hrSamples(deviceId: deviceId, from: lo, to: hi, limit: 200_000)) ?? []
+        let inWindowHR = hr.lazy.filter { $0.ts >= start && $0.ts <= end }.count
+        guard max(inWindowGravity, inWindowHR) >= max(20, windowSeconds / 120) else { return nil }
         let rr = (try? await store.rrIntervals(deviceId: deviceId, from: lo, to: hi, limit: 200_000)) ?? []
         // Same provenance refusal as the nightly scan (`IntelligenceEngine`): an Oura ring's respiration
         // rows are its own per-window RATE stored as instrumentation, not the ~1 Hz raw ADC waveform this
@@ -2483,7 +2494,11 @@ final class Repository: ObservableObject {
                 : SleepStager.stageSession(start: start, end: end, grav: grav, hr: hr, rr: rr, resp: resp)
             // #364 follow-up: motion-aware wake refinement post-pass, same toggle-shaped no-op when off
             // as every other Experimental switch here.
-            return WakeMotionRefinement.apply(staged, grav: grav, steps: steps, enabled: useMotionAwareWake)
+            let refined = WakeMotionRefinement.apply(staged, grav: grav, steps: steps, enabled: useMotionAwareWake)
+            // THE GATE ABOVE COUNTS, IT DOES NOT ASK WHERE. One dense hour passes it for a whole night, and the
+            // stager then gave every hour without data the stage of the last epoch before it.
+            return UnmeasuredSleep.marking(refined, start: start, end: end,
+                                           gaps: UnmeasuredSleep.gaps(start: start, end: end, hr: hr))
         }.value
         return AnalyticsEngine.encodeStages(segs)
     }
@@ -2501,9 +2516,7 @@ final class Repository: ObservableObject {
     func selfHealEditedStages(from windowStart: Int, to windowEnd: Int) async -> [CachedSleepSession] {
         guard let store = await ensureStore() else { return [] }
         func editedRows() async -> [CachedSleepSession] {
-            ((try? await store.sleepSessions(deviceId: computedDeviceId, from: windowStart,
-                                             to: windowEnd, limit: 100_000)) ?? [])
-                .filter { $0.userEdited }
+            await editedSleepRows(from: windowStart, to: windowEnd)
         }
         let edited = await editedRows()
         guard !edited.isEmpty else { return [] }
@@ -2519,6 +2532,30 @@ final class Repository: ObservableObject {
             if n > 0 { healed = true }
         }
         return healed ? await editedRows() : edited
+    }
+
+    /// The corrected and hand-added sleep rows of the computed source in a window, as they stand.
+    func editedSleepRows(from windowStart: Int, to windowEnd: Int) async -> [CachedSleepSession] {
+        guard let store = await ensureStore() else { return [] }
+        return ((try? await store.sleepSessions(deviceId: computedDeviceId, from: windowStart,
+                                                to: windowEnd, limit: 100_000)) ?? [])
+            .filter { $0.userEdited }
+    }
+
+    /// The local days whose night the wearer corrected or entered themselves. A short nap added by hand says
+    /// nothing about the night, so it does not count.
+    func editedNightDays(days: Int) async -> Set<String> {
+        guard let store = await ensureStore() else { return [] }
+        let now = Int(Date().timeIntervalSince1970)
+        var out = Set<String>()
+        for id in sleepOwnerIds {
+            let rows = (try? await store.sleepSessions(deviceId: id, from: now - days * 86_400,
+                                                       to: now + 86_400, limit: 5_000)) ?? []
+            for s in rows where s.userEdited && (s.startTsAdjusted != nil || s.endTs - s.startTs >= 3 * 3_600) {
+                out.insert(Self.localDayKey(Date(timeIntervalSince1970: TimeInterval(s.endTs))))
+            }
+        }
+        return out
     }
 
     // MARK: - Metric explorer reads (generic substrate)

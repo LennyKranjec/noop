@@ -61,11 +61,31 @@ struct FrozenLevel: Codable, Equatable {
     /// Written by the one-off backfill of days from before the ledger existed, rather than on the day.
     let backfilled: Bool
     let computedAt: Date
+    /// The figures of the day's own night as they stood when this was written. Nil for days written before
+    /// they were kept. A corrected night is recognised by them (`LevelLedger.nightMoved`).
+    let night: NightFigures?
+
+    struct NightFigures: Codable, Equatable {
+        var totalSleepMin: Double?
+        var deepMin: Double?
+        var remMin: Double?
+        var hrv: Double?
+        var restingHr: Double?
+
+        init(totalSleepMin: Double?, deepMin: Double?, remMin: Double?, hrv: Double?, restingHr: Double?) {
+            self.totalSleepMin = FrozenLevel.finite(totalSleepMin)
+            self.deepMin = FrozenLevel.finite(deepMin)
+            self.remMin = FrozenLevel.finite(remMin)
+            self.hrv = FrozenLevel.finite(hrv)
+            self.restingHr = FrozenLevel.finite(restingHr)
+        }
+    }
 
     init(day: String, breakdown: LevelBreakdown, drivers: [LevelPart: LevelDriver],
          missing: [LevelMissingInput] = [], partial: Bool = false, backfilled: Bool = false,
-         computedAt: Date = Date()) {
+         computedAt: Date = Date(), night: NightFigures? = nil) {
         self.day = day
+        self.night = night
         let parts = breakdown.components.map {
             Part(part: $0.part, score: Self.finite($0.score), effectiveWeight: Self.finite($0.effectiveWeight) ?? 0)
         }
@@ -95,6 +115,7 @@ struct FrozenLevel: Codable, Equatable {
 
     private enum CodingKeys: String, CodingKey {
         case day, parts, raw, stepPenalty, level, coverage, drivers, missing, partial, backfilled, computedAt
+        case night
     }
 
     /// Reads the v3 single-day record too, which had none of the ledger's fields.
@@ -111,6 +132,7 @@ struct FrozenLevel: Codable, Equatable {
         partial = try c.decodeIfPresent(Bool.self, forKey: .partial) ?? false
         backfilled = try c.decodeIfPresent(Bool.self, forKey: .backfilled) ?? false
         computedAt = try c.decodeIfPresent(Date.self, forKey: .computedAt) ?? Date(timeIntervalSince1970: 0)
+        night = (try? c.decodeIfPresent(NightFigures.self, forKey: .night)) ?? nil
     }
 
     var breakdown: LevelBreakdown {

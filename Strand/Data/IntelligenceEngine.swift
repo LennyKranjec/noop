@@ -65,6 +65,27 @@ final class IntelligenceEngine: ObservableObject {
     /// these newest days on their own first and save them.
     nonisolated static let recentFirstDays = 2
 
+    /// A NIGHT CORRECTED, DELETED OR ADDED BY HAND REACHES EVERY FIGURE NOW. `analyzeRecent()` returned at once
+    /// while another pass was running, and the correction was only picked up whenever that one had finished and
+    /// run again. This waits for its turn, scores from that night up to today, has the level look again, and
+    /// then lets the normal pass follow.
+    func rescoreAfterSleepEdit(endTs: Int) async {
+        guard await repo.storeHandle() != nil else { return }
+        let calendar = Calendar.current
+        let back = calendar.dateComponents([.day],
+                                           from: calendar.startOfDay(for: Date(timeIntervalSince1970: TimeInterval(endTs))),
+                                           to: calendar.startOfDay(for: Date())).day ?? 0
+        let width = min(max(back + 1, Self.recentFirstDays), 60)
+        // A pass takes minutes at most; the limit only keeps a stuck one from holding this forever.
+        for _ in 0..<1_800 {
+            if !computing, await analyzeRecent(maxDays: width, force: true, recentOnly: true) { break }
+            try? await Task.sleep(nanoseconds: 500_000_000)
+        }
+        await repo.refresh()
+        await LevelBarModel.shared.reload(repo: repo)
+        await analyzeRecent()
+    }
+
     /// Score and save only last night and the day before it. False when nothing changed since the last full
     /// pass, or another pass is running (it does the same first).
     @discardableResult
@@ -1446,6 +1467,24 @@ final class IntelligenceEngine: ObservableObject {
                                                        to: now, limit: 100_000)) ?? []
         realWorkouts += (try? await store.workouts(deviceId: "apple-health", from: windowStart,
                                                     to: now, limit: 100_000)) ?? []
+        // CORRECTED NIGHTS GO THROUGH THE SAME SCORING AS DETECTED ONES. A correction used to replace only the
+        // sleep length and the stages afterwards; HRV, resting HR, breathing and with them Charge stayed those of
+        // whatever had been detected. Healed first, so this pass already scores the stages of late data.
+        let healedEdits = await repo.selfHealEditedStages(from: windowStart, to: now)
+        var correctedByDay: [String: (key: String, sessions: [SleepSession], isNight: Bool)] = [:]
+        for (editDay, rows) in Dictionary(grouping: healedEdits, by: {
+            AnalyticsEngine.dayString($0.endTs, offsetSec: tzOffset)
+        }) {
+            let ordered = rows.sorted { $0.startTs < $1.startTs }
+            let sessions = ordered.compactMap { AnalyticsEngine.sleepSession(fromCorrected: $0) }
+            guard !sessions.isEmpty else { continue }
+            let key = ordered.map { "\($0.effectiveStartTs)-\($0.endTs)-\(($0.stagesJSON ?? "").hashValue)" }
+                .joined(separator: ",")
+            // A nap added by hand says nothing about the night, which may still have to be found.
+            let isNight = ordered.contains { $0.startTsAdjusted != nil || $0.endTs - $0.startTs >= 3 * 3_600 }
+            correctedByDay[editDay] = (key: key, sessions: sessions, isNight: isNight)
+        }
+        let correctedSleep = correctedByDay
         // Plain Int pairs, so the detached loop captures Sendable values only.
         let knownWorkoutWindows: [(start: Int, end: Int)] = realWorkouts.map { (start: $0.startTs, end: $0.endTs) }
 
@@ -1698,6 +1737,7 @@ final class IntelligenceEngine: ObservableObject {
                             streams: streamFp
                                 + "|sleepHR=" + sleepHRKey
                                 + "|workouts=" + knownWorkoutsKey
+                                + "|edits=" + (correctedSleep[day]?.key ?? "")
                                 + "|rrAlias5=\(activeWhoop5RR && owner == Repository.whoopSource)",
                             // #1575: `hrvTraceActive &&` matters. With the HRV trace OFF no detail
                             // line is ever produced, so the flag describes nothing — but it would still
@@ -1951,6 +1991,11 @@ final class IntelligenceEngine: ObservableObject {
                     providedSleep = []
                 }
 
+                let corrected = correctedSleep[day]?.sessions ?? []
+                let knownSleep = corrected + providedSleep.filter { p in
+                    !corrected.contains { $0.start < p.end && p.start < $0.end }
+                }
+
                 let tScore0 = Date()
                 dayPrepSeconds += tScore0.timeIntervalSince(tPrep0)
                 // #1770 follow-up: the Effort ring's funnel. Collected here rather than sent straight
@@ -1995,8 +2040,9 @@ final class IntelligenceEngine: ObservableObject {
                                                      useMotionAwareWake: useMotionAwareWake,
                                                      // #804 Fix A: the owner's own device-provided hypnogram
                                                      // (empty for WHOOP / non-ring days → default path).
-                                                     providedSleep: providedSleep,
-                                                     findNightInHeartRate: true,
+                                                     providedSleep: knownSleep,
+                                                     // The wearer has said when the night was.
+                                                     findNightInHeartRate: correctedSleep[day]?.isNight != true,
                                                      // Night coverage -> Rest/Charge confidence only.
                                                      nightCoveredSeconds: coveredSeconds,
                                                      nightWindowSeconds: nightWindowSeconds,
@@ -2438,10 +2484,14 @@ final class IntelligenceEngine: ObservableObject {
             // Steps test mode: replay this day's 5/MG raw-counter trace tagged `.steps`. Empty unless the
             // mode is active, so the default path emits zero `.steps` lines here.
             for line in scan.stepsTrace { diagnosticSink?(line, .steps) }
-            scoredNights.append((daily: res.daily, strain: res.strain, cachedSleep: res.cachedSleep,
+            // A corrected session comes back under its corrected start; everything below knows it by the
+            // start its row is stored under.
+            let rowStart = Self.editedRowStarts(healedEdits)
+            scoredNights.append((daily: res.daily, strain: res.strain,
+                                 cachedSleep: res.cachedSleep.map { Self.underRowStart($0, rowStart) },
                                  workouts: res.workouts, nightlySkin: res.nightlySkinTempC,
-                                 sessionMotion: res.sessionMotionByStart,
-                                 sessionSleepState: res.sessionSleepStateByStart,
+                                 sessionMotion: Self.underRowStart(res.sessionMotionByStart, rowStart),
+                                 sessionSleepState: Self.underRowStart(res.sessionSleepStateByStart, rowStart),
                                  hrvDiag: scan.hrvDiag,
                                  detectionFunnel: res.detectionFunnel))
         }
@@ -2655,12 +2705,9 @@ final class IntelligenceEngine: ObservableObject {
         // edit to an IMPORTED (WHOOP-export) night updates the displayed session, but its dashboard
         // recovery/performance come verbatim from the export and are NOT recomputed here (we don't
         // reproduce WHOOP's cloud scoring). That's an accepted limitation, documented on the PR.
-        // Self-heal any night edited before its raw streams synced (see `Repository.selfHealEditedStages`):
-        // re-derive stages from the now-available raw over the night's locked bounds, then return the
-        // refreshed rows so the daily aggregate below scores the corrected breakdown. A no-op for nights
-        // already staged from raw (idempotent) and for imported nights (raw never dense). This MUST run
-        // before the scoring loop so the healed stages flow into Rest/recovery this same pass.
-        let editedRows = await repo.selfHealEditedStages(from: windowStart, to: now)
+        // The nights edited before their raw streams synced were healed before pass 1 (`healedEdits`). Read
+        // again here, so a correction made while this pass was running is not written over.
+        let editedRows = await repo.editedSleepRows(from: windowStart, to: now)
         var cycleCandidates: [(owner: String, priority: Int)] = regDevices
             .map { device in
                 let priority: Int
@@ -3525,7 +3572,8 @@ final class IntelligenceEngine: ObservableObject {
         // for the sessions actually kept (not edited/dismissed), keyed by the detected start `analyzeDay`
         // returned. A session whose gravity wouldn't grid was omitted from the map and is left as NULL , an
         // absent motion series stays absent, never a fabricated zero array.
-        let keptStarts = Set(cachedSleepKept.map { $0.startTs })
+        // A corrected night's row is not written again, but its movement over the corrected window is.
+        let keptStarts = Set(cachedSleepKept.map { $0.startTs }).union(editedRows.map { $0.startTs })
         var motionByStart: [Int: [Double]] = [:]
         for night in scoredNights {
             for (start, motion) in night.sessionMotion where keptStarts.contains(start) {
@@ -4158,8 +4206,30 @@ final class IntelligenceEngine: ObservableObject {
                                                                    habitualMidsleepSec: habitualMidsleepSec),
               r.editApplied else { return daily }
         let agg = r.sleep
+        // Stages measured for a part of the night only are not the night's stages: absent, so the scores leave
+        // that term out instead of reading it as a night without deep sleep.
+        let known = agg.stagesKnown
         return daily.with(totalSleepMin: agg.totalSleepMin, efficiency: agg.efficiency,
-                          deepMin: agg.deepMin, remMin: agg.remMin, lightMin: agg.lightMin)
+                          deepMin: known ? agg.deepMin : nil, remMin: known ? agg.remMin : nil,
+                          lightMin: known ? agg.lightMin : nil)
+    }
+
+    /// Corrected start → the start its row is stored under, for the rows where the two differ.
+    nonisolated static func editedRowStarts(_ rows: [CachedSleepSession]) -> [Int: Int] {
+        Dictionary(rows.filter { $0.effectiveStartTs != $0.startTs }.map { ($0.effectiveStartTs, $0.startTs) },
+                   uniquingKeysWith: { a, _ in a })
+    }
+
+    nonisolated static func underRowStart(_ s: CachedSleepSession, _ rowStart: [Int: Int]) -> CachedSleepSession {
+        guard let row = rowStart[s.startTs] else { return s }
+        return CachedSleepSession(startTs: row, endTs: s.endTs, efficiency: s.efficiency, restingHr: s.restingHr,
+                                  avgHrv: s.avgHrv, stagesJSON: s.stagesJSON, startTsAdjusted: s.startTs,
+                                  stagingSparse: s.stagingSparse)
+    }
+
+    nonisolated static func underRowStart<V>(_ byStart: [Int: V], _ rowStart: [Int: Int]) -> [Int: V] {
+        guard !rowStart.isEmpty else { return byStart }
+        return Dictionary(byStart.map { (rowStart[$0.key] ?? $0.key, $0.value) }, uniquingKeysWith: { a, _ in a })
     }
 
     /// Re-derive the skin-temperature deviation (°C) for a night against the freshly-seeded personal

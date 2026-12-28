@@ -1,6 +1,70 @@
 {
   "sourceLanguage": "en",
   "strings": {
+    "Very short night found. Check the times in Sleep.": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nur eine sehr kurze Nacht erkannt. Prüfe die Zeiten unter Schlaf."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Very short night found. Check the times in Sleep."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Se detectó una noche muy corta. Revisa las horas en Sueño."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nuit très courte détectée. Vérifiez les heures dans Sommeil."
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Rilevata una notte molto breve. Controlla gli orari in Sonno."
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Wykryto bardzo krótką noc. Sprawdź godziny w sekcji Sen."
+          }
+        },
+        "pt-PT": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Foi detetada uma noite muito curta. Verifique as horas em Sono."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Обнаружена очень короткая ночь. Проверьте время в разделе «Сон»."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "检测到的夜间睡眠很短。请在“睡眠”中检查时间。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "偵測到的夜間睡眠很短。請在「睡眠」中檢查時間。"
+          }
+        }
+      }
+    },
     "Each line has its own fixed scale. Bands with a moon are sleep, violet bands with a book are study time; holes are times without a reading. From 7 days on, the dashed CO₂ line shows the highest values.": { "localizations": {
       "de": { "stringUnit": { "state": "translated", "value": "Jede Linie hat ihren eigenen festen Maßstab. Bänder mit Mond sind Schlaf, violette Bänder mit Buch sind Lernzeit, Lücken sind Zeiten ohne Messwert. Ab 7 Tagen zeigt die gestrichelte CO₂-Linie die höchsten Werte." } }, "en": { "stringUnit": { "state": "translated", "value": "Each line has its own fixed scale. Bands with a moon are sleep, violet bands with a book are study time; holes are times without a reading. From 7 days on, the dashed CO₂ line shows the highest values." } }, "es": { "stringUnit": { "state": "translated", "value": "Cada línea tiene su propia escala fija. Las bandas con luna son sueño; las violetas con libro, tiempo de estudio; los huecos, momentos sin medición. A partir de 7 días, la línea discontinua de CO₂ muestra los valores más altos." } }, "fr": { "stringUnit": { "state": "translated", "value": "Chaque ligne a sa propre échelle fixe. Les bandes avec une lune sont le sommeil, les bandes violettes avec un livre le temps d’étude ; les trous, des moments sans mesure. À partir de 7 jours, la ligne CO₂ en pointillés montre les valeurs maximales." } }, "it": { "stringUnit": { "state": "translated", "value": "Ogni linea ha la propria scala fissa. Le bande con la luna sono sonno, quelle viola con il libro tempo di studio; i vuoti sono momenti senza misura. Da 7 giorni in poi la linea CO₂ tratteggiata mostra i valori massimi." } }, "pl": { "stringUnit": { "state": "translated", "value": "Każda linia ma własną stałą skalę. Pasy z księżycem to sen, fioletowe pasy z książką to czas nauki, luki to chwile bez pomiaru. Od 7 dni przerywana linia CO₂ pokazuje najwyższe wartości." } }, "pt-PT": { "stringUnit": { "state": "translated", "value": "Cada linha tem a sua própria escala fixa. As faixas com lua são sono, as faixas violeta com livro são tempo de estudo; as falhas são momentos sem medição. A partir de 7 dias, a linha tracejada de CO₂ mostra os valores mais altos." } }, "ru": { "stringUnit": { "state": "translated", "value": "У каждой линии своя постоянная шкала. Полосы с луной — сон, фиолетовые полосы с книгой — время учёбы, пропуски — время без измерений. От 7 дней пунктирная линия CO₂ показывает наибольшие значения." } }, "zh-Hans": { "stringUnit": { "state": "translated", "value": "每条线都有各自固定的刻度。带月亮的区域为睡眠，带书本的紫色区域为学习时间，空缺处没有读数。7 天及以上时，CO₂ 虚线显示最高值。" } }, "zh-Hant": { "stringUnit": { "state": "translated", "value": "每條線都有各自固定的刻度。帶月亮的區域為睡眠，帶書本的紫色區域為學習時間，空缺處沒有讀數。7 天及以上時，CO₂ 虛線顯示最高值。" } }
     } },

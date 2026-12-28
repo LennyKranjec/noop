@@ -56,6 +56,8 @@ struct LevelSeries {
     var sleepNeedHours: Double? = nil
     /// Cardio by day: minutes × heart-rate zone, over the sessions entered, recorded or imported as cardio.
     var cardioByDay: [String: Double] = [:]
+    /// The days whose night the wearer corrected or entered: a short night there is what they said it was.
+    var editedNightDays: Set<String> = []
 }
 
 enum LevelWiring {

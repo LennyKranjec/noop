@@ -8,7 +8,9 @@ public enum SleepStageTotals {
 
     public struct Minutes: Equatable {
         public var awake: Double, light: Double, deep: Double, rem: Double
-        public var asleep: Double { light + deep + rem }
+        /// Sleep the wearer confirmed but no reading covers (`UnmeasuredSleep`). Zero for every detected night.
+        public var unmeasured: Double = 0
+        public var asleep: Double { light + deep + rem + unmeasured }
         public var inBed: Double { asleep + awake }
         public init(awake: Double = 0, light: Double = 0, deep: Double = 0, rem: Double = 0) {
             self.awake = awake; self.light = light; self.deep = deep; self.rem = rem
@@ -32,6 +34,7 @@ public enum SleepStageTotals {
                 case "light": m.light += mins
                 case "deep": m.deep += mins
                 case "rem": m.rem += mins
+                case UnmeasuredSleep.stage: m.unmeasured += mins
                 default: continue
                 }
             }
@@ -39,7 +42,8 @@ public enum SleepStageTotals {
         }
         if let dict = obj as? [String: Any] {                  // minute dict (imported)
             func v(_ k: String) -> Double { (dict[k] as? NSNumber)?.doubleValue ?? 0 }
-            let m = Minutes(awake: v("awake"), light: v("light"), deep: v("deep"), rem: v("rem"))
+            var m = Minutes(awake: v("awake"), light: v("light"), deep: v("deep"), rem: v("rem"))
+            m.unmeasured = v(UnmeasuredSleep.stage)
             return m.inBed > 0 ? m : nil
         }
         return nil
@@ -82,6 +86,10 @@ public enum SleepStageTotals {
     public struct DailySleep: Equatable {
         public let totalSleepMin: Double, efficiency: Double
         public let deepMin: Double, remMin: Double, lightMin: Double
+        /// Part of `totalSleepMin` that no stage covers (`UnmeasuredSleep`).
+        public var unmeasuredMin: Double = 0
+        /// Whether the stage minutes describe enough of the night to be stated.
+        public var stagesKnown: Bool { UnmeasuredSleep.stagesKnown(unmeasuredMin: unmeasuredMin, asleepMin: totalSleepMin) }
     }
 
     public static func dailyAggregate(_ stagesJSONs: [String?]) -> DailySleep? {
@@ -104,13 +112,15 @@ public enum SleepStageTotals {
             if let m = minutes(fromStagesJSON: j) {
                 total.awake += m.awake; total.light += m.light
                 total.deep += m.deep; total.rem += m.rem
+                total.unmeasured += m.unmeasured
                 any = true
             }
         }
         if interFragmentAwakeSeconds > 0 { total.awake += interFragmentAwakeSeconds / 60.0 }
         guard any, total.inBed > 0 else { return nil }
         return DailySleep(totalSleepMin: total.asleep, efficiency: total.asleep / total.inBed,
-                          deepMin: total.deep, remMin: total.rem, lightMin: total.light)
+                          deepMin: total.deep, remMin: total.rem, lightMin: total.light,
+                          unmeasuredMin: total.unmeasured)
     }
 
     /// The OUT-OF-BED time (seconds) BETWEEN consecutive bridged sleep fragments - the inter-fragment wake
@@ -682,12 +692,14 @@ public enum SleepStageTotals {
             if let m = minutes(fromStagesJSON: j) {
                 total.awake += m.awake; total.light += m.light
                 total.deep += m.deep; total.rem += m.rem
+                total.unmeasured += m.unmeasured
                 any = true
             }
         }
         guard any else { return nil }
         let dict: [String: Double] = ["awake": total.awake, "light": total.light,
-                                      "deep": total.deep, "rem": total.rem]
+                                      "deep": total.deep, "rem": total.rem,
+                                      UnmeasuredSleep.stage: total.unmeasured]
         return (try? JSONSerialization.data(withJSONObject: dict, options: [.sortedKeys]))
             .flatMap { String(data: $0, encoding: .utf8) }
     }

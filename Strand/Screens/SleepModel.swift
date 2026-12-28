@@ -18,10 +18,12 @@ struct Stages {
     var light: Double
     var deep: Double
     var rem: Double
+    /// Sleep the wearer confirmed without a reading behind it (`UnmeasuredSleep`).
+    var unmeasured: Double = 0
     /// All stages (includes awake) — total time-in-bed minutes.
-    var total: Double { awake + light + deep + rem }
+    var total: Double { awake + light + deep + rem + unmeasured }
     /// Asleep time = total minus awake.
-    var asleep: Double { light + deep + rem }
+    var asleep: Double { light + deep + rem + unmeasured }
 }
 
 struct Night {
@@ -292,6 +294,7 @@ extension SleepModel {
             if let seg = SleepView.decodeSegments(frag.stagesJSON, sessionStart: frag.effectiveStartTs), seg.stages.total > 0 {
                 stages.awake += seg.stages.awake; stages.light += seg.stages.light
                 stages.deep  += seg.stages.deep;  stages.rem   += seg.stages.rem
+                stages.unmeasured += seg.stages.unmeasured
                 let shift = TimeInterval(frag.effectiveStartTs - onset)
                 for iv in seg.intervals {
                     segs.append(SleepInterval(stage: iv.stage, start: iv.start + shift, end: iv.end + shift))

@@ -93,6 +93,8 @@ public enum HypnogramCoverage {
         for seg in segs {
             guard let s = (seg["start"] as? NSNumber)?.doubleValue,
                   let e = (seg["end"] as? NSNumber)?.doubleValue, e > s else { continue }
+            // Sleep the wearer confirmed without a reading behind it (`UnmeasuredSleep`) is not observed.
+            if seg["stage"] as? String == "unmeasured" { continue }
             covered += e - s
         }
         return covered
@@ -127,7 +129,7 @@ public enum HypnogramCoverage {
 
     public static func groupFraction(_ sessions: [CachedSleepSession]) -> Double? {
         groupFraction(sessions.map { (stagesJSON: $0.stagesJSON,
-                                      spanSeconds: Double($0.endTs - $0.startTs)) })
+                                      spanSeconds: Double($0.endTs - $0.effectiveStartTs)) })
     }
 
     /// `isHoled` for a bridged main-night GROUP. Unknown coverage (nil) is NOT holed — same fail-open

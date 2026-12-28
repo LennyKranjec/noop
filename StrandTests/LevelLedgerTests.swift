@@ -98,6 +98,50 @@ final class LevelLedgerTests: XCTestCase {
         XCTAssertEqual(reopened.entry("2026-09-16")?.level, 61)
     }
 
+    // MARK: - A night that was wrong
+
+    private func night(_ sleep: Double?, deep: Double? = 90, hrv: Double? = 60) -> FrozenLevel.NightFigures {
+        FrozenLevel.NightFigures(totalSleepMin: sleep, deepMin: deep, remMin: 100, hrv: hrv, restingHr: 55)
+    }
+
+    func testOnlyACorrectedOrCompletedNightMovesAWrittenDay() {
+        // Corrected by the wearer.
+        XCTAssertTrue(LevelLedger.nightMoved(stored: night(65), now: night(480), edited: true))
+        XCTAssertTrue(LevelLedger.nightMoved(stored: nil, now: night(480), edited: true))
+        XCTAssertTrue(LevelLedger.nightMoved(stored: night(480, deep: nil), now: night(480), edited: true))
+        XCTAssertFalse(LevelLedger.nightMoved(stored: night(480), now: night(480), edited: true))
+        // Not corrected: a scrap that became a night, and nothing else.
+        XCTAssertTrue(LevelLedger.nightMoved(stored: night(65), now: night(480), edited: false))
+        XCTAssertFalse(LevelLedger.nightMoved(stored: night(420), now: night(480), edited: false))
+        XCTAssertFalse(LevelLedger.nightMoved(stored: nil, now: night(480), edited: false))
+        XCTAssertFalse(LevelLedger.nightMoved(stored: night(65), now: night(nil), edited: true))
+    }
+
+    func testReplaceWritesSettledDaysOnlyAndSurvivesAReopen() throws {
+        let url = tempURL()
+        let d = try defaults()
+        let ledger = LevelLedger(fileURL: url, legacy: d)
+        ledger.write(level("2026-09-16", 41))
+        ledger.commit([.empty("2026-09-15")])
+        ledger.replace([level("2026-09-15", 60), level("2026-09-16", 66), level("2026-09-17", 70)])
+        let reopened = LevelLedger(fileURL: url, legacy: d)
+        XCTAssertEqual(reopened.entry("2026-09-16")?.level, 66)
+        XCTAssertEqual(reopened.entry("2026-09-15")?.level, 60)
+        XCTAssertNil(reopened.entry("2026-09-17"), "a day not settled yet is written on time, not by a correction")
+    }
+
+    func testAVeryShortNightWaitsUnlessItWasConfirmed() {
+        var series = LevelSeries(vo2max: [], muscleByDay: [:], meditation: [:], sleepTimings: timings(10...16))
+        let short = DailyMetric(day: "2026-09-16", totalSleepMin: 65, efficiency: nil, deepMin: 20, remMin: 10,
+                                lightMin: nil, disturbances: nil, restingHr: 55, avgHrv: 60, recovery: nil,
+                                strain: nil, exerciseCount: nil, respRateBpm: nil, steps: 9_000)
+        let byDay = LevelWiring.byDay((10...15).map { fullRow($0) } + [short])
+        XCTAssertEqual(LevelLedger.nightMissing(day: "2026-09-16", byDay: byDay, series: series, calendar: calendar),
+                       ["shortNight"])
+        series.editedNightDays = ["2026-09-16"]
+        XCTAssertTrue(LevelLedger.isReady(day: "2026-09-16", byDay: byDay, series: series, calendar: calendar))
+    }
+
     func testTheOldFrozenDayIsCarriedIntoTheLedgerOnce() throws {
         let d = try defaults()
         let old = level("2026-09-15", 58)

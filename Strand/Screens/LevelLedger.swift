@@ -26,6 +26,11 @@ import WhoopStore
 // COMPLETED after that deadline: a day the app was not opened on is otherwise written at launch, seconds
 // before the sync that carries its night.
 //
+// EXCEPT WHEN ITS NIGHT WAS WRONG (owner, 2026-12). A night found as one hour instead of eight, corrected by
+// the wearer or completed by a late sync, is not a figure drifting: the level was written from a night that
+// did not happen. Such a day, and the days whose seven-day means contain it, are written again (`replace`).
+// Nothing else moves a written day.
+//
 // ONE WRITER, AND IT NEVER OVERWRITES. Every write goes through `commit`, which re-checks under the lock
 // that the day is not already there. The one way entries leave is `resetAll`, which only a new recipe
 // epoch calls (see `currentEpoch`).
@@ -408,6 +413,23 @@ final class LevelLedger: @unchecked Sendable {
         persistLocked()
     }
 
+    /// Write settled days AGAIN, in one save. Only for a day whose night was corrected or completed, and the
+    /// days whose means contain it (see the header); a day not settled yet is left to `commit`.
+    func replace(_ days: [FrozenLevel]) {
+        guard !days.isEmpty else { return }
+        lock.lock(); defer { lock.unlock() }
+        guard state == .loaded else { return }
+        var changed = false
+        for l in days where levels[l.day] != nil || memoryOnly[l.day] != nil || empty.contains(l.day) {
+            memoryOnly[l.day] = nil
+            empty.remove(l.day)
+            levels[l.day] = l
+            unencodedCheck.insert(l.day)
+            changed = true
+        }
+        if changed { persistLocked() }
+    }
+
     func markBackfilled() {
         lock.lock(); defer { lock.unlock() }
         guard state == .loaded, !backfilled else { return }
@@ -512,6 +534,50 @@ final class LevelLedger: @unchecked Sendable {
                settledFrom: settledFrom, settledThrough: settledThrough)
     }
 
+    // MARK: - A night that was wrong
+
+    /// A night shorter than this is more often half a sync than a night. Unless the wearer confirmed it, the
+    /// day waits for its deadline.
+    static let shortNightMin = 180.0
+
+    /// How many days back a corrected night is still looked for.
+    static let correctionDays = 14
+
+    static func nightFigures(_ row: DailyMetric) -> FrozenLevel.NightFigures {
+        FrozenLevel.NightFigures(totalSleepMin: row.totalSleepMin, deepMin: row.deepMin, remMin: row.remMin,
+                                 hrv: row.avgHrv, restingHr: row.restingHr.map(Double.init))
+    }
+
+    /// Whether the night a level was written from has turned out to be another one.
+    ///
+    /// Corrected by the wearer: any real change counts, and a day from before the figures were kept is written
+    /// again once. Not corrected: only a scrap of a night that has since become one.
+    static func nightMoved(stored: FrozenLevel.NightFigures?, now: FrozenLevel.NightFigures, edited: Bool) -> Bool {
+        guard let sleep = now.totalSleepMin, sleep > 0 else { return false }
+        guard let stored else { return edited }
+        guard edited else { return (stored.totalSleepMin ?? 0) < shortNightMin && sleep >= shortNightMin }
+        func moved(_ a: Double?, _ b: Double?, by limit: Double) -> Bool {
+            guard let a, let b else { return (a == nil) != (b == nil) }
+            return abs(a - b) >= limit
+        }
+        return moved(stored.totalSleepMin, now.totalSleepMin, by: 5) || moved(stored.deepMin, now.deepMin, by: 5)
+            || moved(stored.remMin, now.remMin, by: 5) || moved(stored.hrv, now.hrv, by: 1)
+            || moved(stored.restingHr, now.restingHr, by: 1)
+    }
+
+    /// The written days through `levelDay` whose night was corrected or completed since, newest first.
+    func daysToCorrect(levelDay: String, byDay: [String: DailyMetric], edited: Set<String>,
+                       calendar: Calendar) -> [String] {
+        LevelWiring.keysBack(levelDay, Self.correctionDays, calendar).filter { day in
+            guard let row = byDay[day] else { return false }
+            guard let written = self.entry(day) else {
+                // Closed as a gap, and now there is a night the wearer entered.
+                return self.isSettled(day) && edited.contains(day) && (row.totalSleepMin ?? 0) > 0
+            }
+            return Self.nightMoved(stored: written.night, now: Self.nightFigures(row), edited: edited.contains(day))
+        }
+    }
+
     // MARK: - When a day may be written
 
     /// Whether anything may be settled right now: the nights have been re-scored, and nothing — an
@@ -545,6 +611,9 @@ final class LevelLedger: @unchecked Sendable {
         if !has(row?.avgHrv) { out.append("hrv") }
         if row?.restingHr == nil { out.append("restingHr") }
         if !has(row?.totalSleepMin) { out.append("totalSleep") }
+        if let slept = row?.totalSleepMin, slept < shortNightMin, !series.editedNightDays.contains(day) {
+            out.append("shortNight")
+        }
         if !has(row?.deepMin) { out.append("deep") }
         if !has(row?.remMin) { out.append("rem") }
         let week = LevelWiring.keysBack(day, LevelEngine.rollingDays + 1, calendar).dropFirst()
@@ -563,6 +632,9 @@ final class LevelLedger: @unchecked Sendable {
     static func pendingReason(_ missing: [String], settledAt: Date?) -> String? {
         if missing == ["wakeSettling"], let settledAt {
             return String(localized: "Set at \(settledAt.formatted(date: .omitted, time: .shortened))")
+        }
+        if missing.contains("shortNight") {
+            return String(localized: "Very short night found. Check the times in Sleep.")
         }
         var names: [String] = []
         if missing.contains("hrv") { names.append(String(localized: "HRV")) }
@@ -698,6 +770,7 @@ final class LevelLedger: @unchecked Sendable {
         }
         return .level(FrozenLevel(day: day, breakdown: breakdown, drivers: drivers,
                                   missing: LevelMissingInput.from(inputs), partial: !ready,
-                                  backfilled: backfilled, computedAt: now))
+                                  backfilled: backfilled, computedAt: now,
+                                  night: byDay[day].map(nightFigures)))
     }
 }

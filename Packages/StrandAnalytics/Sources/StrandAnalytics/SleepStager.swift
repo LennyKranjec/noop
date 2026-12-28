@@ -3574,7 +3574,9 @@ public enum SleepStager {
         let tib = max(0.0, Double(session.end - session.start))
 
         func dur(_ s: StageSegment) -> Double { Double(s.end - s.start) }
-        let sleepSegs = segs.filter { $0.stage == "light" || $0.stage == "deep" || $0.stage == "rem" }
+        let sleepSegs = segs.filter {
+            $0.stage == "light" || $0.stage == "deep" || $0.stage == "rem" || UnmeasuredSleep.isUnmeasured($0.stage)
+        }
         let tst = sleepSegs.reduce(0.0) { $0 + dur($1) }
         let deepS = segs.filter { $0.stage == "deep" }.reduce(0.0) { $0 + dur($1) }
         let remS = segs.filter { $0.stage == "rem" }.reduce(0.0) { $0 + dur($1) }

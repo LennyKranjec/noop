@@ -332,6 +332,18 @@ public enum AnalyticsEngine {
                             stages: stages, restingHR: c.restingHr, avgHRV: c.avgHrv)
     }
 
+    /// A corrected or hand-added sleep as `analyzeDay` takes it: the wearer's times and the stages over them.
+    /// Efficiency comes from those stages, and resting HR and HRV are left nil so they are measured over the
+    /// corrected window. The stored ones describe what had been detected. Nil without a stage timeline.
+    public static func sleepSession(fromCorrected c: CachedSleepSession) -> SleepSession? {
+        let stages = decodeStages(SleepStageTotals.clampStagesToOnset(c.stagesJSON, onsetSec: c.effectiveStartTs))
+        guard !stages.isEmpty, c.endTs > c.effectiveStartTs else { return nil }
+        let asleep = stages.filter { !SleepStageVocabulary.isWake($0.stage) }.reduce(0) { $0 + ($1.end - $1.start) }
+        return SleepSession(start: c.effectiveStartTs, end: c.endTs,
+                            efficiency: min(1, Double(asleep) / Double(c.endTs - c.effectiveStartTs)),
+                            stages: stages, restingHR: nil, avgHRV: nil)
+    }
+
     /// Analyze one day's streams into a `DayResult`.
     ///
     /// - Parameters:
@@ -702,13 +714,20 @@ public enum AnalyticsEngine {
         // choosing one side. A group mixing a timestamped fragment with a minute-dict one would read as
         // holed; `HypnogramCoverageTests.testMixedSourceGroupReadsAsHoled` pins both halves.
         var coveredS = 0.0, spanS = 0.0
+        var unmeasuredS = 0.0   // confirmed by the wearer, no reading behind it (corrected nights only)
         for s in mainGroup {
             let m = SleepStager.hypnogramMetrics(s)
             let inBed = Double(s.end - s.start)
             inBedS += inBed                       // each fragment's own in-bed span (the gap is added below)
             effWeighted += s.efficiency * inBed   // in-bed-weighted efficiency across the group
             spanS += inBed
-            for seg in s.stages where seg.end > seg.start { coveredS += Double(seg.end - seg.start) }
+            for seg in s.stages where seg.end > seg.start {
+                if UnmeasuredSleep.isUnmeasured(seg.stage) {
+                    unmeasuredS += Double(seg.end - seg.start)
+                } else {
+                    coveredS += Double(seg.end - seg.start)
+                }
+            }
             deepS += m.deepMin * 60.0
             remS += m.remMin * 60.0
             lightS += m.lightMin * 60.0
@@ -736,6 +755,7 @@ public enum AnalyticsEngine {
         //   + consistency 0.10. nil when there is no asleep time. The Charge "Rest
         //   quality" term reads it ÷100 (replacing raw efficiency).
         let hasStagedSleep = (deepS + remS) > 0
+            && UnmeasuredSleep.stagesKnown(unmeasuredMin: unmeasuredS, asleepMin: tstS)
         // Absent stages are passed as ABSENT, not as zero. An unstaged night used to be scored
         // `restorativeSeconds: 0` with `deepSeconds: 0`, which zeroed the restorative sub-score AND
         // halved it again through `deepFactor` — a ~17-point Rest deduction for missing information,

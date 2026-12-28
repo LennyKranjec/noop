@@ -89,7 +89,7 @@ struct StrengthProgressionCardView: View {
                 .foregroundStyle(StrandPalette.textTertiary)
                 .fixedSize(horizontal: false, vertical: true)
         } else {
-            VStack(alignment: .leading, spacing: 10) {
+            VStack(alignment: .leading, spacing: TelosSpace.s) {
                 ForEach(scored, id: \.name) { exercise in
                     NavigationLink {
                         StrengthProgressionDetailView(exercise: exercise, todayCharge: todayCharge)
@@ -99,8 +99,8 @@ struct StrengthProgressionCardView: View {
                     .buttonStyle(.plain)
                 }
                 if !abstaining.isEmpty {
-                    Divider().overlay(StrandPalette.hairline)
                     thinDataFootnote
+                        .padding(.top, 2)
                 }
             }
         }
@@ -141,7 +141,11 @@ struct StrengthProgressionCardView: View {
 
 // MARK: - One exercise's row
 
-/// Name, current estimate, trend arrow, sparkline, the stall marker and the suggestion.
+/// One exercise as its own tile: name, current estimate, trend arrow, stall marker and suggestion on the left,
+/// the curve beside them on the right.
+///
+/// THE CURVE IS NARROW AND TALL ON PURPOSE. Over the full width and 22 points high, sixteen sessions were a
+/// nearly flat thread, and whether a lift was rising could not be seen.
 ///
 /// EVERY FIELD IS INDEPENDENTLY ABSENT-ABLE. A lift can have a current estimate and no trend (one session
 /// in every window), a trend and no suggestion (rep range topped out with no inferable step), or a stall and
@@ -153,25 +157,50 @@ private struct ProgressionRow: View {
     /// The week plan made this an easy week: the suggestion is qualified with "hold loads".
     let holdLoads: Bool
 
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    private static let curveWidth: CGFloat = 120
+    private static let curveHeight: CGFloat = 60
+
     var body: some View {
+        // At the accessibility text sizes half a tile is too narrow for a line of text: the curve goes below.
+        let layout = typeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: TelosSpace.s))
+            : AnyLayout(HStackLayout(alignment: .center, spacing: 12))
+        layout {
+            description
+                .frame(maxWidth: .infinity, alignment: .leading)
+            if !exercise.e1rmSeries.isEmpty { curve }
+        }
+        .padding(12)
+        .background(TelosColor.surfaceRaised, in: tileShape)
+        .overlay(tileShape.strokeBorder(TelosColor.lineStrong, lineWidth: 1))
+        .contentShape(tileShape)
+    }
+
+    private var tileShape: RoundedRectangle { RoundedRectangle(cornerRadius: 14, style: .continuous) }
+
+    private var curve: some View {
+        Sparkline(values: Array(exercise.e1rmSeries.map(\.value).suffix(sparklineSessions)),
+                  gradient: StrandPalette.recoveryGradient,
+                  lineWidth: 2,
+                  showsArea: true,
+                  showsHover: false,
+                  valueFormat: { StrengthProgressionCopy.kgUnit($0) })
+            .frame(width: Self.curveWidth, height: Self.curveHeight)
+    }
+
+    private var description: some View {
         VStack(alignment: .leading, spacing: 4) {
+            Text(exercise.name)
+                .font(StrandFont.subhead)
+                .foregroundStyle(StrandPalette.textPrimary)
+                .lineLimit(2)
+                .multilineTextAlignment(.leading)
+                .fixedSize(horizontal: false, vertical: true)
             HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Text(exercise.name)
-                    .font(StrandFont.subhead)
-                    .foregroundStyle(StrandPalette.textPrimary)
-                    .lineLimit(1)
+                currentFigure
                 if exercise.stall != nil { stalledPill }
-                Spacer(minLength: 8)
-                trailingFigure
-            }
-            if !exercise.e1rmSeries.isEmpty {
-                Sparkline(values: Array(exercise.e1rmSeries.map(\.value).suffix(sparklineSessions)),
-                          gradient: StrandPalette.recoveryGradient,
-                          lineWidth: 1.5,
-                          showsArea: false,
-                          showsHover: false,
-                          valueFormat: { StrengthProgressionCopy.kgUnit($0) })
-                    .frame(height: 22)
             }
             if let stall = exercise.stall {
                 Text(StrengthProgressionCopy.stalledLine(stall))
@@ -187,6 +216,8 @@ private struct ProgressionRow: View {
                     Text(StrengthProgressionCopy.suggestion(suggestion))
                         .font(StrandFont.caption)
                         .foregroundStyle(StrandPalette.textSecondary)
+                        .multilineTextAlignment(.leading)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
                 if holdLoads {
                     Text("Easy week — hold loads")
@@ -202,8 +233,6 @@ private struct ProgressionRow: View {
                 }
             }
         }
-        .padding(.vertical, 2)
-        .contentShape(Rectangle())
     }
 
     private var stalledPill: some View {
@@ -217,7 +246,7 @@ private struct ProgressionRow: View {
 
     /// The current estimate and the arrow, or an em dash when there is no estimate to show.
     @ViewBuilder
-    private var trailingFigure: some View {
+    private var currentFigure: some View {
         HStack(spacing: 4) {
             if let trend = exercise.headlineTrend {
                 Image(systemName: StrengthProgressionCopy.arrow(trend.direction))
